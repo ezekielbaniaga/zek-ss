@@ -267,6 +267,7 @@ void wm_free(struct ss *s)
 {
 	planet_free(s, EARTH);
 	planet_free(s, MARS);
+	watch_free(s, &W.p[2]);
 	for (int i = 0; i < NP; i++) {
 		if (W.p[i].pm)
 			XFreePixmap(s->dpy, W.p[i].pm);
