@@ -9,7 +9,6 @@
 #define NHIST 256
 #define LINELEN 200
 #define PAD 4
-#define PROMPT "zek@orbit:~$ "
 #define PICK(a) (a)[rnd() % (sizeof(a) / sizeof((a)[0]))]
 
 enum { C_BG, C_DIM, C_TEXT, C_BRIGHT, C_ACCENT, C_WARN, NCOLORS };
@@ -51,7 +50,8 @@ static const struct {
 	[P_CHRONY]      = { "chronyc tracking", 1, 13, 13, 1, 3 },
 };
 
-static struct {
+/* One shell session, running in its own pane. */
+struct session {
 	struct line hist[NHIST];
 	long n;			/* lines so far; the last one is still being written */
 	long drawn;		/* n when the pixmap was last brought up to date */
@@ -60,30 +60,40 @@ static struct {
 	long frame, start;	/* start: frames spent filling the screen at launch */
 	double ktime, total;
 	int updays;
+	const char *prompt;
+	int x, w;		/* the pane, in pixels */
+};
 
+static struct session S[2], *T = &S[0];
+
+static struct {
 	Pixmap pm;
-	int w, h, lh, rows, cw;
-	unsigned long pix[NCOLORS];
-} T;
+	int w, h, lh, rows, cw, bar;
+	int npanes, nsess, active;
+	int mon_x, mon_w;	/* the monitor pane, if there is one */
+	int sep[2];		/* x of the pane borders */
+	unsigned long pix[NCOLORS], bar_bg;
+	time_t last;
+} V;
 
 static void mark(long i)
 {
-	if (i < T.dirty)
-		T.dirty = i;
+	if (i < T->dirty)
+		T->dirty = i;
 }
 
 static struct line *cur(void)
 {
-	return &T.hist[(T.n - 1) % NHIST];
+	return &T->hist[(T->n - 1) % NHIST];
 }
 
 static struct line *newline(int c)
 {
-	struct line *l = &T.hist[T.n % NHIST];
+	struct line *l = &T->hist[T->n % NHIST];
 
 	l->len = l->plen = 0;
 	l->c1 = l->c2 = c;
-	mark(T.n++);
+	mark(T->n++);
 	return l;
 }
 
@@ -93,7 +103,7 @@ static void append(const char *s)
 
 	while (*s && l->len < LINELEN - 1)
 		l->text[l->len++] = *s++;
-	mark(T.n - 1);
+	mark(T->n - 1);
 }
 
 static struct line *print(int c, const char *fmt, ...)
@@ -168,9 +178,9 @@ static void out_dmesg(int i, int n)
 		print(C_TEXT, "^C");
 		return;
 	}
-	T.ktime += 0.05 + rndf() * 4;
+	T->ktime += 0.05 + rndf() * 4;
 	snprintf(buf, sizeof buf, m + (*m == '!'), (int)(rnd() % 8 + 1), (int)(rnd() % 60 + 4));
-	l = print(*m == '!' ? C_WARN : C_TEXT, "[%12.6f] %s", T.ktime, buf);
+	l = print(*m == '!' ? C_WARN : C_TEXT, "[%12.6f] %s", T->ktime, buf);
 	split(l, 15, C_DIM);
 }
 
@@ -182,7 +192,7 @@ static void out_track(int body, int i, int n)
 		print(C_DIM, "ID    NAME           LAT       LON   ALT km  VEL km/s   LINK");
 	else if (i == n - 1)
 		print(C_TEXT, "^C");
-	else if (planet_telemetry(body, (double)(T.frame - T.start) / FPS, buf, sizeof buf, T.sat++))
+	else if (planet_telemetry(body, (double)(T->frame - T->start) / FPS, buf, sizeof buf, T->sat++))
 		split(print(C_TEXT, "%s", buf), 5, C_ACCENT);
 	else
 		print(C_DIM, "%s", buf);
@@ -265,11 +275,11 @@ static void out_rsync(int i, int n)
 	int left;
 
 	if (i == 0) {
-		T.total = 2e9 + rndf() * 6e9;
+		T->total = 2e9 + rndf() * 6e9;
 		newline(C_TEXT);
 	}
-	left = (1 - pct) * T.total / (speed * 1e6);
-	commas(bytes, sizeof bytes, T.total * pct);
+	left = (1 - pct) * T->total / (speed * 1e6);
+	commas(bytes, sizeof bytes, T->total * pct);
 	snprintf(buf, sizeof buf, "%15s %3d%%  %6.2fMB/s    %d:%02d:%02d", bytes,
 		 (int)(pct * 100), speed, left / 3600, left / 60 % 60, left % 60);
 	if (i == n - 1)
@@ -286,7 +296,7 @@ static void out_uptime(void)
 
 	localtime_r(&now, &tm);
 	print(C_TEXT, " %02d:%02d:%02d up %d days, %2d:%02d,  1 user,  load average: %.2f, %.2f, %.2f",
-	      tm.tm_hour, tm.tm_min, tm.tm_sec, T.updays, (int)(rnd() % 24), (int)(rnd() % 60),
+	      tm.tm_hour, tm.tm_min, tm.tm_sec, T->updays, (int)(rnd() % 24), (int)(rnd() % 60),
 	      rndf() * 0.4, rndf() * 0.3 + 0.1, rndf() * 0.2 + 0.1);
 }
 
@@ -354,7 +364,7 @@ static void out_dsn(int i)
 	if (i == 0) {
 		print(C_DIM, "ANT     SITE        TARGET  BAND  RATE       DIR    RTLT");
 	} else if (i <= 5) {
-		int k = (i - 1 + T.sat++) % 5;
+		int k = (i - 1 + T->sat++) % 5;
 
 		split(print(C_TEXT, "%-7s %-11s %-7s X     %-10s %-6s %dm%02ds",
 			    sites[i - 1][0], sites[i - 1][1], craft[k], rates[rnd() % 5],
@@ -409,9 +419,9 @@ static void out_chrony(int i)
 
 static void output(void)
 {
-	int i = T.i, n = T.count;
+	int i = T->i, n = T->count;
 
-	switch (T.prog) {
+	switch (T->prog) {
 	case P_MAKE:   out_make(i, n); break;
 	case P_DMESG:  out_dmesg(i, n); break;
 	case P_TRACK_EARTH: out_track(EARTH, i, n); break;
@@ -448,42 +458,43 @@ static void step(void)
 	char c[2] = { 0, 0 };
 	int k;
 
-	T.frame++;
-	if (T.wait > 0) {
-		T.wait--;
+	T->frame++;
+	if (T->wait > 0) {
+		T->wait--;
 		return;
 	}
-	switch (T.mode) {
+	switch (T->mode) {
 	case PROMPTING:
-		split(print(C_BRIGHT, "%s", PROMPT), strlen(PROMPT), C_ACCENT);
-		T.prog = pick_prog();
-		T.pos = 0;
-		T.mode = TYPING;
-		T.wait = 20 + rnd() % 70;
+		split(print(C_BRIGHT, "%s", T->prompt), strlen(T->prompt), C_ACCENT);
+		T->prog = pick_prog();
+		T->pos = 0;
+		T->mode = TYPING;
+		V.active = T - S;
+		T->wait = 20 + rnd() % 70;
 		break;
 	case TYPING:
-		cmd = progs[T.prog].cmd;
-		if (cmd[T.pos]) {
-			c[0] = cmd[T.pos++];
+		cmd = progs[T->prog].cmd;
+		if (cmd[T->pos]) {
+			c[0] = cmd[T->pos++];
 			append(c);
-			T.wait = 1 + rnd() % 4 + (c[0] == ' ' && rnd() % 3 == 0) * 6;
+			T->wait = 1 + rnd() % 4 + (c[0] == ' ' && rnd() % 3 == 0) * 6;
 		} else {
-			T.mode = RUNNING;
-			T.i = 0;
-			T.count = progs[T.prog].min + rnd() % (progs[T.prog].max - progs[T.prog].min + 1);
-			T.wait = 6;
+			T->mode = RUNNING;
+			T->i = 0;
+			T->count = progs[T->prog].min + rnd() % (progs[T->prog].max - progs[T->prog].min + 1);
+			T->wait = 6;
 		}
 		break;
 	case RUNNING:
-		for (k = 0; k < progs[T.prog].burst && T.i < T.count; k++, T.i++)
+		for (k = 0; k < progs[T->prog].burst && T->i < T->count; k++, T->i++)
 			output();
-		if (T.i == T.count) {
-			T.mode = PROMPTING;
-			T.wait = 3;
-		} else if (T.prog == P_DMESG) {
-			T.wait = rnd() % (2 * progs[T.prog].every);
+		if (T->i == T->count) {
+			T->mode = PROMPTING;
+			T->wait = 3;
+		} else if (T->prog == P_DMESG) {
+			T->wait = rnd() % (2 * progs[T->prog].every);
 		} else {
-			T.wait = progs[T.prog].every - 1;
+			T->wait = progs[T->prog].every - 1;
 		}
 		break;
 	}
@@ -491,109 +502,232 @@ static void step(void)
 
 static void draw_row(struct ss *s, int row, long i)
 {
-	struct line *l = &T.hist[i % NHIST];
-	int x = PAD, y = PAD + row * T.lh;
+	struct line *l = &T->hist[i % NHIST];
+	int x = T->x + PAD, y = PAD + row * V.lh, room = (T->w - 2 * PAD) / V.cw;
+	int len = l->len < room ? l->len : room, plen = l->plen < len ? l->plen : len;
 
-	XSetForeground(s->dpy, s->gc, T.pix[C_BG]);
-	XFillRectangle(s->dpy, T.pm, s->gc, 0, y, T.w, T.lh);
-	if (l->plen) {
-		XSetForeground(s->dpy, s->gc, T.pix[l->c1]);
-		XDrawString(s->dpy, T.pm, s->gc, x, y + s->font->ascent, l->text, l->plen);
-		x += XTextWidth(s->font, l->text, l->plen);
+	/* Long lines are cut at the pane border, as tmux does. */
+	XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
+	XFillRectangle(s->dpy, V.pm, s->gc, T->x, y, T->w, V.lh);
+	if (plen) {
+		XSetForeground(s->dpy, s->gc, V.pix[l->c1]);
+		XDrawString(s->dpy, V.pm, s->gc, x, y + s->font->ascent, l->text, plen);
+		x += XTextWidth(s->font, l->text, plen);
 	}
-	if (l->len > l->plen) {
-		XSetForeground(s->dpy, s->gc, T.pix[l->c2]);
-		XDrawString(s->dpy, T.pm, s->gc, x, y + s->font->ascent,
-			    l->text + l->plen, l->len - l->plen);
-		x += XTextWidth(s->font, l->text + l->plen, l->len - l->plen);
+	if (len > plen) {
+		XSetForeground(s->dpy, s->gc, V.pix[l->c2]);
+		XDrawString(s->dpy, V.pm, s->gc, x, y + s->font->ascent, l->text + plen, len - plen);
+		x += XTextWidth(s->font, l->text + plen, len - plen);
 	}
-	if (i == T.n - 1 && T.cursor) {
-		XSetForeground(s->dpy, s->gc, T.pix[C_ACCENT]);
-		XFillRectangle(s->dpy, T.pm, s->gc, x, y, T.cw, T.lh - 1);
+	if (i == T->n - 1 && T->cursor && len < room) {
+		XSetForeground(s->dpy, s->gc, V.pix[C_ACCENT]);
+		XFillRectangle(s->dpy, V.pm, s->gc, x, y, V.cw, V.lh - 1);
 	}
+}
+
+static void add_rect(Region r, int x, int y, int w, int h)
+{
+	XRectangle rect = { x, y, w, h };
+
+	if (w > 0 && h > 0)
+		XUnionRectWithRegion(&rect, r, r);
+}
+
+/* tmux colours the border beside the active pane. */
+static void draw_borders(struct ss *s, Region r)
+{
+	for (int k = 0; k < V.npanes - 1; k++) {
+		int hot = V.nsess > k && V.active == k;
+
+		XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
+		XFillRectangle(s->dpy, V.pm, s->gc, V.sep[k] - V.cw / 2, 0, V.cw, V.h - V.bar);
+		XSetForeground(s->dpy, s->gc, hot ? V.pix[C_ACCENT] : V.pix[C_DIM]);
+		XFillRectangle(s->dpy, V.pm, s->gc, V.sep[k], 0, 1, V.h - V.bar);
+		add_rect(r, V.sep[k] - V.cw / 2, 0, V.cw, V.h - V.bar);
+	}
+}
+
+static void draw_bar(struct ss *s, Region r)
+{
+	static const char *names[] = { "ops", "dsn" };
+	char left[64], right[64], *p = left;
+	time_t now = time(NULL);
+	struct tm tm;
+	int y = V.h - V.bar, base = y + 1 + s->font->ascent, n;
+
+	localtime_r(&now, &tm);
+	p += sprintf(p, "[orbit] ");
+	for (int k = 0; k < V.nsess; k++)
+		p += sprintf(p, "%d:%s%s ", k, names[k], V.active == k ? "*" : "-");
+	if (V.mon_w)
+		sprintf(p, "%d:btop", V.nsess);
+	n = strftime(right, sizeof right, "\"zek@orbit\" %H:%M %d-%b-%y", &tm);
+
+	XSetForeground(s->dpy, s->gc, V.bar_bg);
+	XFillRectangle(s->dpy, V.pm, s->gc, 0, y, V.w, V.bar);
+	XSetForeground(s->dpy, s->gc, V.pix[C_ACCENT]);
+	XDrawString(s->dpy, V.pm, s->gc, PAD, base, left, strlen(left));
+	XSetForeground(s->dpy, s->gc, V.pix[C_TEXT]);
+	XDrawString(s->dpy, V.pm, s->gc, V.w - PAD - XTextWidth(s->font, right, n), base, right, n);
+	add_rect(r, 0, y, V.w, V.bar);
 }
 
 void term_init(struct ss *s)
 {
-	for (int i = 0; i < NCOLORS; i++)
-		T.pix[i] = ss_color(s, rgb[i]);
-	T.lh = s->font->ascent + s->font->descent + 1;
-	T.cw = XTextWidth(s->font, "M", 1);
-	T.dirty = LONG_MAX;
-	T.ktime = 2000 + rndf() * 90000;
-	T.updays = 1 + rnd() % 40;
+	static const char *prompts[] = { "zek@orbit:~$ ", "zek@dsn-gw:~$ " };
 
-	/* Start with a screen that is already full of history. */
-	while (T.n < NHIST)
-		step();
-	T.start = T.frame;
+	for (int i = 0; i < NCOLORS; i++)
+		V.pix[i] = ss_color(s, rgb[i]);
+	V.bar_bg = ss_color(s, 0x0c181b);
+	V.lh = s->font->ascent + s->font->descent + 1;
+	V.cw = XTextWidth(s->font, "M", 1);
+	mon_init(s);
+
+	for (int k = 0; k < 2; k++) {
+		T = &S[k];
+		T->prompt = prompts[k];
+		T->dirty = LONG_MAX;
+		T->ktime = 2000 + rndf() * 90000;
+		T->updays = 1 + rnd() % 40;
+
+		/* Start with a screen that is already full of history. */
+		while (T->n < NHIST)
+			step();
+		T->start = T->frame;
+	}
+}
+
+/*
+ * Wide screens get a shell, the monitor and a second shell side by side;
+ * narrower ones drop the second shell, then the monitor.
+ */
+static void split_panes(void)
+{
+	int third = V.w / 3, half = V.w / 2;
+
+	V.mon_w = 0;
+	if (V.w >= 2400) {
+		V.npanes = 3;
+		V.nsess = 2;
+		V.sep[0] = third;
+		V.sep[1] = 2 * third;
+		S[0].x = 0, S[0].w = third - V.cw / 2;
+		V.mon_x = third + V.cw / 2 + 1, V.mon_w = third - V.cw - 1;
+		S[1].x = 2 * third + V.cw / 2 + 1, S[1].w = V.w - S[1].x;
+	} else if (V.w >= 1400) {
+		V.npanes = 2;
+		V.nsess = 1;
+		V.sep[0] = half;
+		S[0].x = 0, S[0].w = half - V.cw / 2;
+		V.mon_x = half + V.cw / 2 + 1, V.mon_w = V.w - V.mon_x;
+	} else {
+		V.npanes = 1;
+		V.nsess = 1;
+		S[0].x = 0, S[0].w = V.w;
+	}
+	if (V.active >= V.nsess)
+		V.active = 0;
 }
 
 void term_resize(struct ss *s)
 {
-	long i, top;
+	Region r = XCreateRegion();
 
 	term_free(s);
-	T.w = s->w;
-	T.h = s->h;
-	T.pm = XCreatePixmap(s->dpy, s->win, T.w, T.h, s->depth);
-	T.rows = (T.h - 2 * PAD) / T.lh;
-	if (T.rows < 1)
-		T.rows = 1;
-	if (T.rows > NHIST - 1)
-		T.rows = NHIST - 1;
+	V.w = s->w;
+	V.h = s->h;
+	V.pm = XCreatePixmap(s->dpy, s->win, V.w, V.h, s->depth);
+	V.bar = V.lh + 2;
+	V.rows = (V.h - V.bar - 2 * PAD) / V.lh;
+	if (V.rows < 1)
+		V.rows = 1;
+	if (V.rows > NHIST - 1)
+		V.rows = NHIST - 1;
+	split_panes();
 
-	XSetForeground(s->dpy, s->gc, T.pix[C_BG]);
-	XFillRectangle(s->dpy, T.pm, s->gc, 0, 0, T.w, T.h);
-	top = T.n - T.rows;
-	for (i = top; i < T.n; i++)
-		draw_row(s, i - top, i);
-	T.drawn = T.n;
-	T.dirty = LONG_MAX;
+	XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
+	XFillRectangle(s->dpy, V.pm, s->gc, 0, 0, V.w, V.h);
+	for (int k = 0; k < V.nsess; k++) {
+		long top;
+
+		T = &S[k];
+		top = T->n - V.rows;
+		for (long i = top; i < T->n; i++)
+			draw_row(s, i - top, i);
+		T->drawn = T->n;
+		T->dirty = LONG_MAX;
+	}
+	draw_borders(s, r);
+	draw_bar(s, r);
+	if (V.mon_w)
+		mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
+	V.last = time(NULL);
+	XDestroyRegion(r);
 }
 
-/*
- * Run one frame of the session and bring the pixmap up to date. Returns 1
- * if anything changed, with the changed band of rows in [*y0, *y1).
- */
-int term_step(struct ss *s, int *y0, int *y1)
+/* Run one frame of a session and bring its pane up to date. */
+static void step_session(struct ss *s, Region r)
 {
 	long top, from, scroll, i;
-	int on;
+	int on, y0;
 
 	step();
-	on = T.mode == TYPING && (T.pos > 0 || !(T.frame & 16));
-	if (on != T.cursor) {
-		T.cursor = on;
-		mark(T.n - 1);
+	on = T->mode == TYPING && (T->pos > 0 || !(T->frame & 16));
+	if (on != T->cursor) {
+		T->cursor = on;
+		mark(T->n - 1);
 	}
-	if (T.dirty == LONG_MAX)
-		return 0;
+	if (T->dirty == LONG_MAX)
+		return;
 
-	top = T.n - T.rows;
-	scroll = T.n - T.drawn;
-	from = T.dirty > top ? T.dirty : top;
-	if (scroll > 0 && scroll < T.rows)
-		XCopyArea(s->dpy, T.pm, T.pm, s->gc, 0, PAD + scroll * T.lh, T.w,
-			  (T.rows - scroll) * T.lh, 0, PAD);
-	for (i = from; i < T.n; i++)
+	top = T->n - V.rows;
+	scroll = T->n - T->drawn;
+	from = T->dirty > top ? T->dirty : top;
+	if (scroll > 0 && scroll < V.rows)
+		XCopyArea(s->dpy, V.pm, V.pm, s->gc, T->x, PAD + scroll * V.lh, T->w,
+			  (V.rows - scroll) * V.lh, T->x, PAD);
+	for (i = from; i < T->n; i++)
 		draw_row(s, i - top, i);
 
-	*y0 = scroll > 0 ? PAD : PAD + (from - top) * T.lh;
-	*y1 = PAD + T.rows * T.lh;
-	T.drawn = T.n;
-	T.dirty = LONG_MAX;
-	return 1;
+	y0 = scroll > 0 ? PAD : PAD + (from - top) * V.lh;
+	add_rect(r, T->x, y0, T->w, PAD + V.rows * V.lh - y0);
+	T->drawn = T->n;
+	T->dirty = LONG_MAX;
+}
+
+/* One frame of everything in the background; what changed is added to r. */
+void term_step(struct ss *s, Region r)
+{
+	int active = V.active;
+	time_t now = time(NULL);
+
+	for (int k = 0; k < 2; k++) {
+		T = &S[k];
+		if (k < V.nsess)
+			step_session(s, r);
+		else
+			step();	/* keep it running, hidden, so it is ready if the screen grows */
+	}
+	if (V.active != active)
+		draw_borders(s, r);
+	if (now != V.last) {
+		V.last = now;
+		draw_bar(s, r);
+		if (V.mon_w) {
+			mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
+			add_rect(r, V.mon_x, 0, V.mon_w, V.h - V.bar);
+		}
+	}
 }
 
 Pixmap term_pixmap(void)
 {
-	return T.pm;
+	return V.pm;
 }
 
 void term_free(struct ss *s)
 {
-	if (T.pm)
-		XFreePixmap(s->dpy, T.pm);
-	T.pm = 0;
+	if (V.pm)
+		XFreePixmap(s->dpy, V.pm);
+	V.pm = 0;
 }

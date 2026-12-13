@@ -2,6 +2,7 @@
 #define SS_H
 
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 
 #define PI 3.14159265358979323846
 #define DEG (PI / 180)
@@ -69,14 +70,14 @@ void mars_map(unsigned char *map, int w, int h);
 /* term.c */
 void term_init(struct ss *s);
 void term_resize(struct ss *s);
-int term_step(struct ss *s, int *y0, int *y1);
+void term_step(struct ss *s, Region changed);
 Pixmap term_pixmap(void);
 void term_free(struct ss *s);
 
 /* wm.c */
 void wm_init(struct ss *s);
 void wm_resize(struct ss *s);
-void wm_draw(struct ss *s, double t, int y0, int y1, int exposed);
+void wm_draw(struct ss *s, double t, Region dirty, int exposed);
 int wm_title_h(struct ss *s);
 int wm_line_h(struct ss *s);
 void wm_frame(struct ss *s, struct panel *p, const char *title, const char *right);
@@ -89,6 +90,7 @@ int planet_height(struct ss *s, int w);
 void planet_resize(struct ss *s, int body, struct panel *p, int w);
 void planet_draw(struct ss *s, int body, struct panel *p, double t);
 int planet_telemetry(int body, double t, char *buf, int n, int i);
+const char *planet_subpoint(int body, int i, double t, double *lat, double *lon);
 void planet_free(struct ss *s, int body);
 
 /* watch.c */
@@ -97,5 +99,16 @@ int watch_height(struct ss *s, int w);
 void watch_resize(struct ss *s, struct panel *p, int w);
 int watch_draw(struct ss *s, struct panel *p, int force);
 void watch_free(struct ss *s, struct panel *p);
+
+/* map.c */
+void map_init(struct ss *s);
+int map_height(struct ss *s, int w);
+void map_resize(struct ss *s, struct panel *p, int w);
+int map_draw(struct ss *s, struct panel *p, double t, int force);
+void map_free(struct ss *s, struct panel *p);
+
+/* mon.c */
+void mon_init(struct ss *s);
+void mon_draw(struct ss *s, Drawable d, int x, int y, int w, int h);
 
 #endif

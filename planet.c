@@ -489,6 +489,24 @@ void planet_draw(struct ss *s, int which, struct panel *p, double t)
 }
 
 /*
+ * Where craft i is over the ground at time t, in degrees, on the same clock
+ * the windows use. Returns its id, or NULL past the last one.
+ */
+const char *planet_subpoint(int which, int i, double t, double *lat, double *lon)
+{
+	const struct body *b = &bodies[which];
+	const struct sat *s = &b->sats[i];
+	double e[3];
+
+	if (i >= b->nsat)
+		return NULL;
+	orbit_point(s, angle(s, t), e);
+	*lat = asin(e[1] / s->r) / DEG;
+	*lon = remainder(atan2(e[0], e[2]) - 2 * PI * t / b->day, 2 * PI) / DEG;
+	return s->id;
+}
+
+/*
  * One line of telemetry for the terminal, for the craft's position at time
  * t on the same clock the windows use; returns 1 if it is in view.
  */
