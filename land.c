@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ss.h"
@@ -214,7 +215,9 @@ void land_rasterize(unsigned char *map, int w, int h)
 				t = ax; ax = bx; bx = t;
 				t = ay; ay = by; by = t;
 			}
-			for (y = (int)(ay + 0.5); y < h && y + 0.5 < by; y++) {
+			/* Rows sampled at y + 0.5 with ay <= y + 0.5 < by: a vertex
+			 * that lands exactly on a sample is counted by one edge. */
+			for (y = (int)ceil(ay - 0.5); y < h && y + 0.5 < by; y++) {
 				double cx = ax + (y + 0.5 - ay) * (bx - ax) / (by - ay);
 				int xi = (int)(cx + 0.5);
 
