@@ -1,4 +1,5 @@
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,21 +25,30 @@ struct line {
 };
 
 enum { PROMPTING, TYPING, RUNNING };
-enum { P_MAKE, P_DMESG, P_TRACK, P_PING, P_XXD, P_GIT, P_RSYNC, P_UPTIME, NPROGS };
+enum {
+	P_MAKE, P_DMESG, P_TRACK_EARTH, P_TRACK_MARS, P_PING, P_XXD, P_GIT, P_RSYNC,
+	P_UPTIME, P_MARSCLOCK, P_SPACEWX, P_DSN, P_SENSORS, P_CHRONY, NPROGS
+};
 
 static const struct {
 	const char *cmd;
 	int weight, min, max;	/* lines of output */
 	int every, burst;	/* frames between steps, lines per step */
 } progs[NPROGS] = {
-	[P_MAKE]   = { "make -j8", 3, 40, 120, 1, 2 },
-	[P_DMESG]  = { "dmesg -w", 2, 14, 28, 8, 1 },
-	[P_TRACK]  = { "orbitctl track --follow", 3, 20, 40, 10, 1 },
-	[P_PING]   = { "ping -c 12 -i 0.3 10.0.4.1", 2, 17, 17, 9, 1 },
-	[P_XXD]    = { "xxd -l 768 /dev/urandom", 1, 48, 48, 1, 3 },
-	[P_GIT]    = { "git log --oneline -n 20", 1, 20, 20, 1, 4 },
-	[P_RSYNC]  = { "rsync -a --info=progress2 ~/data/ nas:/backup/data/", 1, 60, 90, 3, 1 },
-	[P_UPTIME] = { "uptime", 1, 1, 1, 1, 1 },
+	[P_MAKE]        = { "make -j8", 2, 40, 120, 1, 2 },
+	[P_DMESG]       = { "dmesg -w", 2, 14, 28, 8, 1 },
+	[P_TRACK_EARTH] = { "orbitctl track --body earth --follow", 2, 16, 32, 10, 1 },
+	[P_TRACK_MARS]  = { "orbitctl track --body mars --follow", 2, 16, 32, 10, 1 },
+	[P_PING]        = { "ping -c 12 -i 0.3 10.0.4.1", 1, 17, 17, 9, 1 },
+	[P_XXD]         = { "xxd -l 768 /dev/urandom", 1, 48, 48, 1, 3 },
+	[P_GIT]         = { "git log --oneline -n 20", 1, 20, 20, 1, 4 },
+	[P_RSYNC]       = { "rsync -a --info=progress2 ~/data/ nas:/backup/data/", 1, 60, 90, 3, 1 },
+	[P_UPTIME]      = { "uptime", 1, 1, 1, 1, 1 },
+	[P_MARSCLOCK]   = { "marsclock --site jezero", 2, 7, 7, 2, 1 },
+	[P_SPACEWX]     = { "spacewx --now", 2, 6, 6, 3, 1 },
+	[P_DSN]         = { "dsn status --target mars", 2, 7, 7, 4, 1 },
+	[P_SENSORS]     = { "sensors", 1, 11, 11, 1, 2 },
+	[P_CHRONY]      = { "chronyc tracking", 1, 13, 13, 1, 3 },
 };
 
 static struct {
@@ -47,7 +57,7 @@ static struct {
 	long drawn;		/* n when the pixmap was last brought up to date */
 	long dirty;		/* first line that needs drawing again */
 	int mode, prog, i, count, wait, pos, cursor, sat;
-	unsigned int frame;
+	long frame, start;	/* start: frames spent filling the screen at launch */
 	double ktime, total;
 	int updays;
 
@@ -164,7 +174,7 @@ static void out_dmesg(int i, int n)
 	split(l, 15, C_DIM);
 }
 
-static void out_track(int i, int n)
+static void out_track(int body, int i, int n)
 {
 	char buf[LINELEN];
 
@@ -172,7 +182,7 @@ static void out_track(int i, int n)
 		print(C_DIM, "ID    NAME           LAT       LON   ALT km  VEL km/s   LINK");
 	else if (i == n - 1)
 		print(C_TEXT, "^C");
-	else if (globe_telemetry(buf, sizeof buf, T.sat++))
+	else if (planet_telemetry(body, (double)(T.frame - T.start) / FPS, buf, sizeof buf, T.sat++))
 		split(print(C_TEXT, "%s", buf), 5, C_ACCENT);
 	else
 		print(C_DIM, "%s", buf);
@@ -280,6 +290,123 @@ static void out_uptime(void)
 	      rndf() * 0.4, rndf() * 0.3 + 0.1, rndf() * 0.2 + 0.1);
 }
 
+/* Label in dim, value in the line's own colour, like most tools' key: value output. */
+static void field(int c, int plen, const char *fmt, ...)
+{
+	char buf[LINELEN];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	split(print(c, "%s", buf), plen, C_DIM);
+}
+
+static void out_marsclock(int i)
+{
+	static const char *seasons[] = { "spring", "summer", "autumn", "winter" };
+	const struct astro *a = &astro;
+	char hms[16];
+	int s = (int)(a->ls / 90) % 4, lt = a->owlt;
+
+	switch (i) {
+	case 0: field(C_BRIGHT, 13, "MSD          %.5f", a->msd); break;
+	case 1: fmt_hms(hms, sizeof hms, a->mtc);
+		field(C_BRIGHT, 13, "MTC          %s", hms); break;
+	case 2: field(C_TEXT, 13, "Ls           %.2f deg  (MY %d)", a->ls, a->my); break;
+	case 3: field(C_TEXT, 13, "season       northern %s, southern %s",
+		      seasons[s], seasons[(s + 2) % 4]); break;
+	case 4: field(C_TEXT, 13, "site         Jezero crater  18.44N 77.45E"); break;
+	case 5: fmt_hms(hms, sizeof hms, a->lmst);
+		field(C_TEXT, 13, "local        sol %d, LMST %s", a->sol, hms); break;
+	default: field(C_TEXT, 13, "light time   %dm %02ds  (%.4f AU)", lt / 60, lt % 60, a->mars_au);
+	}
+}
+
+static void out_spacewx(int i)
+{
+	const struct astro *a = &astro;
+	double x = a->xray;
+	char cls = x < -7 ? 'A' : x < -6 ? 'B' : x < -5 ? 'C' : x < -4 ? 'M' : 'X';
+	const char *storm = a->kp < 4 ? "quiet" : a->kp < 5 ? "active" : "G1 storm";
+
+	switch (i) {
+	case 0: print(C_DIM, "L1 solar wind monitor, 1 min average"); break;
+	case 1: field(C_TEXT, 11, "speed      %.0f km/s", a->wind); break;
+	case 2: field(C_TEXT, 11, "density    %.1f p/cm3", a->density); break;
+	case 3: field(a->bz < -8 ? C_WARN : C_TEXT, 11, "Bz (GSM)   %+.1f nT", a->bz); break;
+	case 4: field(a->kp >= 5 ? C_WARN : C_TEXT, 11, "Kp         %.2f  (%s)", a->kp, storm); break;
+	default: field(C_TEXT, 11, "F10.7      %.0f sfu   X-ray %c%.1f", a->f107, cls,
+		       pow(10, x - floor(x)));
+	}
+}
+
+static void out_dsn(int i)
+{
+	static const char *sites[][2] = {
+		{ "DSS-14", "GOLDSTONE" }, { "DSS-43", "CANBERRA" }, { "DSS-63", "MADRID" },
+		{ "DSS-26", "GOLDSTONE" }, { "DSS-55", "MADRID" },
+	};
+	static const char *craft[] = { "MRO", "MAVEN", "TGO", "M2020", "ODY" };
+	static const char *rates[] = { "6.0 Mb/s", "2.0 Mb/s", "512 kb/s", "160 b/s", "2.0 kb/s" };
+	int rt = 2 * astro.owlt;
+
+	if (i == 0) {
+		print(C_DIM, "ANT     SITE        TARGET  BAND  RATE       DIR    RTLT");
+	} else if (i <= 5) {
+		int k = (i - 1 + T.sat++) % 5;
+
+		split(print(C_TEXT, "%-7s %-11s %-7s X     %-10s %-6s %dm%02ds",
+			    sites[i - 1][0], sites[i - 1][1], craft[k], rates[rnd() % 5],
+			    rnd() % 3 ? "DOWN" : "UP", rt / 60, rt % 60), 7, C_ACCENT);
+	} else {
+		print(C_DIM, "5 links, Earth-Mars %.3f AU", astro.mars_au);
+	}
+}
+
+static void out_sensors(int i)
+{
+	double t = host.temp > 0 ? host.temp : 45 + rndf() * 8;
+
+	switch (i) {
+	case 0: print(C_BRIGHT, "k10temp-pci-00c3"); break;
+	case 1: case 5: print(C_TEXT, "Adapter: PCI adapter"); break;
+	case 2: field(C_TEXT, 7, "Tctl:         %+.1f\xb0" "C", t); break;
+	case 3: case 10: print(C_TEXT, "%s", ""); break;
+	case 4: print(C_BRIGHT, "amdgpu-pci-0500"); break;
+	case 6: field(C_TEXT, 7, "vddgfx:      %4d mV", 750 + (int)(rnd() % 300)); break;
+	case 7: field(C_TEXT, 7, "vddnb:       %4d mV", 700 + (int)(rnd() % 200)); break;
+	case 8: field(C_TEXT, 7, "edge:         %+.1f\xb0" "C", t - 3 + rndf() * 2); break;
+	default: field(C_TEXT, 7, "PPT:          %5.2f W", 4 + rndf() * 9); break;
+	}
+}
+
+static void out_chrony(int i)
+{
+	char when[40];
+	time_t now = time(NULL) - rnd() % 60;
+	struct tm tm;
+
+	gmtime_r(&now, &tm);
+	strftime(when, sizeof when, "%a %b %d %H:%M:%S %Y", &tm);
+	switch (i) {
+	case 0: field(C_TEXT, 18, "Reference ID    : C0A8010A (gps.lan)"); break;
+	case 1: field(C_TEXT, 18, "Stratum         : 2"); break;
+	case 2: field(C_TEXT, 18, "Ref time (UTC)  : %s", when); break;
+	case 3: field(C_TEXT, 18, "System time     : 0.%09d seconds %s of NTP time",
+		      (int)(rnd() % 90000), rnd() % 2 ? "fast" : "slow"); break;
+	case 4: field(C_TEXT, 18, "Last offset     : %+.9f seconds", (rndf() - 0.5) * 1e-4); break;
+	case 5: field(C_TEXT, 18, "RMS offset      : %.9f seconds", rndf() * 1e-4); break;
+	case 6: field(C_TEXT, 18, "Frequency       : %.3f ppm slow", 2 + rndf() * 8); break;
+	case 7: field(C_TEXT, 18, "Residual freq   : %+.3f ppm", (rndf() - 0.5) * 0.02); break;
+	case 8: field(C_TEXT, 18, "Skew            : %.3f ppm", rndf() * 0.05); break;
+	case 9: field(C_TEXT, 18, "Root delay      : %.9f seconds", 0.0003 + rndf() * 0.001); break;
+	case 10: field(C_TEXT, 18, "Root dispersion : %.9f seconds", 0.0001 + rndf() * 0.0004); break;
+	case 11: field(C_TEXT, 18, "Update interval : %.1f seconds", 64.0 + (rnd() % 4) * 64); break;
+	default: field(C_TEXT, 18, "Leap status     : Normal");
+	}
+}
+
 static void output(void)
 {
 	int i = T.i, n = T.count;
@@ -287,12 +414,18 @@ static void output(void)
 	switch (T.prog) {
 	case P_MAKE:   out_make(i, n); break;
 	case P_DMESG:  out_dmesg(i, n); break;
-	case P_TRACK:  out_track(i, n); break;
+	case P_TRACK_EARTH: out_track(EARTH, i, n); break;
+	case P_TRACK_MARS:  out_track(MARS, i, n); break;
 	case P_PING:   out_ping(i); break;
 	case P_XXD:    out_xxd(i); break;
 	case P_GIT:    out_git(); break;
 	case P_RSYNC:  out_rsync(i, n); break;
 	case P_UPTIME: out_uptime(); break;
+	case P_MARSCLOCK: out_marsclock(i); break;
+	case P_SPACEWX: out_spacewx(i); break;
+	case P_DSN:    out_dsn(i); break;
+	case P_SENSORS: out_sensors(i); break;
+	case P_CHRONY: out_chrony(i); break;
 	}
 }
 
@@ -315,6 +448,7 @@ static void step(void)
 	char c[2] = { 0, 0 };
 	int k;
 
+	T.frame++;
 	if (T.wait > 0) {
 		T.wait--;
 		return;
@@ -392,6 +526,7 @@ void term_init(struct ss *s)
 	/* Start with a screen that is already full of history. */
 	while (T.n < NHIST)
 		step();
+	T.start = T.frame;
 }
 
 void term_resize(struct ss *s)
@@ -426,7 +561,6 @@ int term_step(struct ss *s, int *y0, int *y1)
 	long top, from, scroll, i;
 	int on;
 
-	T.frame++;
 	step();
 	on = T.mode == TYPING && (T.pos > 0 || !(T.frame & 16));
 	if (on != T.cursor) {

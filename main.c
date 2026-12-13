@@ -8,8 +8,6 @@
 #include <X11/Xutil.h>
 #include "ss.h"
 
-#define FPS 30
-
 static volatile sig_atomic_t quit;
 static unsigned int seed = 2463534242u;
 
@@ -32,10 +30,31 @@ double rndf(void)
 	return rnd() / 4294967296.0;
 }
 
+/* Scale an 8-bit channel into the bits a TrueColor mask selects. */
+static unsigned long channel(unsigned int c, unsigned long mask)
+{
+	int shift = 0, bits = 0;
+
+	while (mask && !(mask & 1)) {
+		mask >>= 1;
+		shift++;
+	}
+	while (mask & 1) {
+		mask >>= 1;
+		bits++;
+	}
+	return (unsigned long)(bits >= 8 ? c << (bits - 8) : c >> (8 - bits)) << shift;
+}
+
 unsigned long ss_color(struct ss *s, unsigned int rgb)
 {
+	Visual *v = s->visual;
 	XColor c;
 
+	if (v->class == TrueColor)
+		return channel(rgb >> 16 & 0xff, v->red_mask) |
+		       channel(rgb >> 8 & 0xff, v->green_mask) |
+		       channel(rgb & 0xff, v->blue_mask);
 	c.red = (rgb >> 16 & 0xff) * 0x101;
 	c.green = (rgb >> 8 & 0xff) * 0x101;
 	c.blue = (rgb & 0xff) * 0x101;
@@ -63,19 +82,35 @@ static double seconds(const struct timespec *ts)
 	return ts->tv_sec + ts->tv_nsec / 1e9;
 }
 
-static XFontStruct *load_font(Display *dpy, int big)
+/* Try each name in turn; the last one is a fallback that always exists. */
+static XFontStruct *load_font(Display *dpy, const char **names, int n)
 {
-	static const char *names[] = {
-		"-misc-fixed-medium-r-normal--15-*-*-*-c-90-iso8859-1",
-		"-misc-fixed-medium-r-normal--13-*-*-*-c-70-iso8859-1",
-		"fixed",
-	};
 	XFontStruct *f;
 
-	for (int i = big ? 0 : 1; i < 3; i++)
+	for (int i = 0; i < n; i++)
 		if ((f = XLoadQueryFont(dpy, names[i])))
 			return f;
 	return NULL;
+}
+
+static int load_fonts(struct ss *s)
+{
+	static const char *big[] = {
+		"-misc-fixed-medium-r-normal--15-*-*-*-c-90-iso8859-1", "fixed",
+	};
+	static const char *normal[] = {
+		"-misc-fixed-medium-r-normal--13-*-*-*-c-70-iso8859-1", "fixed",
+	};
+	static const char *small[] = { "6x10", "fixed" };
+	static const char *bold[] = {
+		"-misc-fixed-bold-r-normal--13-*-*-*-c-70-iso8859-1", "fixed",
+	};
+	int large = HeightOfScreen(DefaultScreenOfDisplay(s->dpy)) >= 1400;
+
+	s->font = large ? load_font(s->dpy, big, 2) : load_font(s->dpy, normal, 2);
+	s->small = load_font(s->dpy, small, 2);
+	s->bold = load_font(s->dpy, bold, 2);
+	return s->font && s->small && s->bold;
 }
 
 /*
@@ -107,28 +142,6 @@ static Window pick_window(Display *dpy, int argc, char **argv, int *own)
 	return w;
 }
 
-/* Copy rows [y0, y1) of the terminal to the window, around the globe panel. */
-static void blit_term(struct ss *s, int y0, int y1)
-{
-	Pixmap pm = term_pixmap();
-	XRectangle p = globe_rect();
-	int top = p.y, bot = p.y + p.height;
-	int a = y0 > top ? y0 : top, b = y1 < bot ? y1 : bot;
-
-	if (y0 < top)
-		XCopyArea(s->dpy, pm, s->win, s->gc, 0, y0, s->w, (y1 < top ? y1 : top) - y0, 0, y0);
-	if (y1 > bot)
-		XCopyArea(s->dpy, pm, s->win, s->gc, 0, (y0 > bot ? y0 : bot), s->w,
-			  y1 - (y0 > bot ? y0 : bot), 0, (y0 > bot ? y0 : bot));
-	if (a < b) {
-		if (p.x > 0)
-			XCopyArea(s->dpy, pm, s->win, s->gc, 0, a, p.x, b - a, 0, a);
-		if (p.x + p.width < s->w)
-			XCopyArea(s->dpy, pm, s->win, s->gc, p.x + p.width, a,
-				  s->w - p.x - p.width, b - a, p.x + p.width, a);
-	}
-}
-
 int main(int argc, char **argv)
 {
 	struct ss s = { 0 };
@@ -137,6 +150,7 @@ int main(int argc, char **argv)
 	struct timespec next, now;
 	Atom wm_delete = None;
 	double start;
+	time_t last;
 	int own, exposed = 1;
 
 	s.dpy = XOpenDisplay(NULL);
@@ -158,8 +172,7 @@ int main(int argc, char **argv)
 		XMapWindow(s.dpy, s.win);
 	}
 
-	s.font = load_font(s.dpy, HeightOfScreen(DefaultScreenOfDisplay(s.dpy)) >= 1400);
-	if (!s.font) {
+	if (!load_fonts(&s)) {
 		fprintf(stderr, "zek-ss: no usable font\n");
 		XCloseDisplay(s.dpy);
 		return 1;
@@ -174,10 +187,13 @@ int main(int argc, char **argv)
 	sigaction(SIGINT, &sa, NULL);
 
 	seed ^= (unsigned int)time(NULL) ^ (unsigned int)getpid() << 16;
-	globe_init(&s);
+	astro_update(time(NULL));
+	host_update();
+	wm_init(&s);
 	term_init(&s);
-	globe_layout(&s);
+	wm_resize(&s);
 	term_resize(&s);
+	last = time(NULL);
 
 	clock_gettime(CLOCK_MONOTONIC, &next);
 	start = seconds(&next);
@@ -188,7 +204,9 @@ int main(int argc, char **argv)
 			XEvent ev;
 
 			XNextEvent(s.dpy, &ev);
-			if (ev.type == ConfigureNotify &&
+			/* i3 sends a synthetic 0x0 configure while it places a new window. */
+			if (ev.type == ConfigureNotify && ev.xconfigure.width > 0 &&
+			    ev.xconfigure.height > 0 &&
 			    (ev.xconfigure.width != s.w || ev.xconfigure.height != s.h)) {
 				s.w = ev.xconfigure.width;
 				s.h = ev.xconfigure.height;
@@ -201,26 +219,20 @@ int main(int argc, char **argv)
 			}
 		}
 		if (resized) {
-			globe_layout(&s);
+			wm_resize(&s);
 			term_resize(&s);
 			exposed = 1;
 		}
+		if (time(NULL) != last) {
+			last = time(NULL);
+			astro_update(last);
+			host_update();
+		}
 
 		clock_gettime(CLOCK_MONOTONIC, &now);
-		if (term_step(&s, &y0, &y1) || exposed) {
-			if (exposed) {
-				y0 = 0;
-				y1 = s.h;
-			}
-			blit_term(&s, y0, y1);
-			exposed = 0;
-		}
-		{
-			XRectangle p = globe_rect();
-
-			XCopyArea(s.dpy, globe_draw(&s, seconds(&now) - start), s.win, s.gc,
-				  0, 0, p.width, p.height, p.x, p.y);
-		}
+		term_step(&s, &y0, &y1);
+		wm_draw(&s, seconds(&now) - start, y0, y1, exposed);
+		exposed = 0;
 		XSync(s.dpy, False);
 
 		/* Sleep to an absolute deadline; if we fell behind, don't try to catch up. */
@@ -235,10 +247,12 @@ int main(int argc, char **argv)
 		clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
 	}
 
-	globe_free(&s);
+	wm_free(&s);
 	term_free(&s);
 	XFreeGC(s.dpy, s.gc);
 	XFreeFont(s.dpy, s.font);
+	XFreeFont(s.dpy, s.small);
+	XFreeFont(s.dpy, s.bold);
 	if (own)
 		XDestroyWindow(s.dpy, s.win);
 	XCloseDisplay(s.dpy);

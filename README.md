@@ -3,9 +3,17 @@
 A very lightweight screensaver for X11, written in C. It aims to look good while
 using as little CPU, GPU and memory as possible.
 
-It shows a busy terminal with a small window on top, where the Earth turns
-and satellites circle it. It works as an xscreensaver hack, and can also run
-on its own in a window.
+It shows a busy terminal with three floating windows on top, styled like i3:
+
+- Earth and Mars turning under their satellites and moons, with live sky
+  data: Julian date, sidereal time, the Sun and Moon, Mars sol date, Mars
+  time and season, and the Earth-Mars light time. These are computed from the
+  clock; the space weather and Mars weather are made up.
+- A rugged analog-digital watch with a compass and a UTC dial, plus real
+  readings from the machine: uptime, load, memory, CPU temperature, kernel.
+
+Every few minutes the windows glide to a new arrangement. It works as an
+xscreensaver hack, and can also run on its own in a window.
 
 ## Requirements
 
