@@ -1,0 +1,465 @@
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "ss.h"
+
+#define NHIST 256
+#define LINELEN 200
+#define PAD 4
+#define PROMPT "zek@orbit:~$ "
+#define PICK(a) (a)[rnd() % (sizeof(a) / sizeof((a)[0]))]
+
+enum { C_BG, C_DIM, C_TEXT, C_BRIGHT, C_ACCENT, C_WARN, NCOLORS };
+
+static const unsigned int rgb[NCOLORS] = {
+	0x070d0f, 0x2c4a51, 0x5a8790, 0xbcefff, 0x00e5ff, 0xd9a650
+};
+
+/* A line is drawn in two colours: the first plen chars in c1, the rest in c2. */
+struct line {
+	char text[LINELEN];
+	unsigned char len, plen, c1, c2;
+};
+
+enum { PROMPTING, TYPING, RUNNING };
+enum { P_MAKE, P_DMESG, P_TRACK, P_PING, P_XXD, P_GIT, P_RSYNC, P_UPTIME, NPROGS };
+
+static const struct {
+	const char *cmd;
+	int weight, min, max;	/* lines of output */
+	int every, burst;	/* frames between steps, lines per step */
+} progs[NPROGS] = {
+	[P_MAKE]   = { "make -j8", 3, 40, 120, 1, 2 },
+	[P_DMESG]  = { "dmesg -w", 2, 14, 28, 8, 1 },
+	[P_TRACK]  = { "orbitctl track --follow", 3, 20, 40, 10, 1 },
+	[P_PING]   = { "ping -c 12 -i 0.3 10.0.4.1", 2, 17, 17, 9, 1 },
+	[P_XXD]    = { "xxd -l 768 /dev/urandom", 1, 48, 48, 1, 3 },
+	[P_GIT]    = { "git log --oneline -n 20", 1, 20, 20, 1, 4 },
+	[P_RSYNC]  = { "rsync -a --info=progress2 ~/data/ nas:/backup/data/", 1, 60, 90, 3, 1 },
+	[P_UPTIME] = { "uptime", 1, 1, 1, 1, 1 },
+};
+
+static struct {
+	struct line hist[NHIST];
+	long n;			/* lines so far; the last one is still being written */
+	long drawn;		/* n when the pixmap was last brought up to date */
+	long dirty;		/* first line that needs drawing again */
+	int mode, prog, i, count, wait, pos, cursor, sat;
+	unsigned int frame;
+	double ktime, total;
+	int updays;
+
+	Pixmap pm;
+	int w, h, lh, rows, cw;
+	unsigned long pix[NCOLORS];
+} T;
+
+static void mark(long i)
+{
+	if (i < T.dirty)
+		T.dirty = i;
+}
+
+static struct line *cur(void)
+{
+	return &T.hist[(T.n - 1) % NHIST];
+}
+
+static struct line *newline(int c)
+{
+	struct line *l = &T.hist[T.n % NHIST];
+
+	l->len = l->plen = 0;
+	l->c1 = l->c2 = c;
+	mark(T.n++);
+	return l;
+}
+
+static void append(const char *s)
+{
+	struct line *l = cur();
+
+	while (*s && l->len < LINELEN - 1)
+		l->text[l->len++] = *s++;
+	mark(T.n - 1);
+}
+
+static struct line *print(int c, const char *fmt, ...)
+{
+	char buf[LINELEN];
+	va_list ap;
+	struct line *l = newline(c);
+
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof buf, fmt, ap);
+	va_end(ap);
+	append(buf);
+	return l;
+}
+
+static void split(struct line *l, int plen, int c1)
+{
+	l->plen = plen;
+	l->c1 = c1;
+}
+
+static void out_make(int i, int n)
+{
+	static const char *dirs[] = {
+		"kernel/sched", "net/ipv4", "drivers/gpu/drm/amd/amdgpu", "fs/ext4",
+		"mm", "sound/core", "crypto", "lib", "drivers/net/wireless/ath",
+		"arch/x86/kernel", "block", "drivers/usb/host", "security/apparmor",
+	};
+	static const char *files[] = {
+		"core", "fair", "tcp_input", "amdgpu_vm", "inode", "page_alloc", "pcm",
+		"aes_generic", "rbtree", "namei", "dma_fence", "skbuff", "irq", "timer",
+		"signal", "ring_buffer", "xhci_ring", "blk_mq", "lsm", "extents",
+	};
+	const char *d = PICK(dirs), *f = PICK(files);
+
+	if (i == n - 1)
+		print(C_BRIGHT, "Kernel: arch/x86/boot/bzImage is ready  (#%d)", 40 + rnd() % 60);
+	else if (rnd() % 40 == 0)
+		print(C_WARN, "%s/%s.c:%d:%d: warning: unused variable 'ret' [-Wunused-variable]",
+		      d, f, 100 + rnd() % 900, 6 + rnd() % 10);
+	else if (rnd() % 12 == 0)
+		split(print(C_TEXT, "  LD [M]  %s/%s.ko", d, f), 10, C_DIM);
+	else
+		split(print(C_TEXT, "  CC      %s/%s.o", d, f), 10, C_DIM);
+}
+
+static void out_dmesg(int i, int n)
+{
+	/* A leading '!' marks a warning. */
+	static const char *msgs[] = {
+		"usb 1-%d: new high-speed USB device number %d using xhci_hcd",
+		"amdgpu 0000:05:00.0: amdgpu: SMU is resumed successfully!",
+		"[drm] ring gfx uses VM inv eng 0 on hub 0",
+		"EXT4-fs (nvme0n1p2): re-mounted. Quota mode: none.",
+		"IPv6: ADDRCONF(NETDEV_CHANGE): wlan0: link becomes ready",
+		"wlan0: associated",
+		"r8169 0000:02:00.0 enp2s0: Link is Up - 1Gbps/Full - flow control rx/tx",
+		"nvme nvme0: %d/0/0 default/read/poll queues",
+		"kauditd_printk_skb: %d callbacks suppressed",
+		"input: USB Receiver as /devices/pci0000:00/0000:00:08.1/usb1/1-%d/input/input%d",
+		"orbit_rf 0000:03:00.0: downlink locked on ch %d, snr %d dB",
+		"zram0: detected capacity change from 0 to 16777216",
+		"!perf: interrupt took too long (2504 > 2500), lowering kernel.perf_event_max_sample_rate to 79750",
+		"!usb 1-%d: device descriptor read/64, error -%d",
+		"!orbit_rf 0000:03:00.0: uplink retry %d on ch %d",
+	};
+	const char *m = PICK(msgs);
+	char buf[LINELEN];
+	struct line *l;
+
+	if (i == n - 1) {
+		print(C_TEXT, "^C");
+		return;
+	}
+	T.ktime += 0.05 + rndf() * 4;
+	snprintf(buf, sizeof buf, m + (*m == '!'), (int)(rnd() % 8 + 1), (int)(rnd() % 60 + 4));
+	l = print(*m == '!' ? C_WARN : C_TEXT, "[%12.6f] %s", T.ktime, buf);
+	split(l, 15, C_DIM);
+}
+
+static void out_track(int i, int n)
+{
+	char buf[LINELEN];
+
+	if (i == 0)
+		print(C_DIM, "ID    NAME           LAT       LON   ALT km  VEL km/s   LINK");
+	else if (i == n - 1)
+		print(C_TEXT, "^C");
+	else if (globe_telemetry(buf, sizeof buf, T.sat++))
+		split(print(C_TEXT, "%s", buf), 5, C_ACCENT);
+	else
+		print(C_DIM, "%s", buf);
+}
+
+static void out_ping(int i)
+{
+	if (i == 0)
+		print(C_TEXT, "PING 10.0.4.1 (10.0.4.1) 56(84) bytes of data.");
+	else if (i <= 12)
+		print(C_TEXT, "64 bytes from 10.0.4.1: icmp_seq=%d ttl=64 time=%.3f ms",
+		      i, 0.3 + rndf() * 1.4);
+	else if (i == 13)
+		print(C_TEXT, "%s", "");
+	else if (i == 14)
+		print(C_BRIGHT, "--- 10.0.4.1 ping statistics ---");
+	else if (i == 15)
+		print(C_TEXT, "12 packets transmitted, 12 received, 0%% packet loss, time %dms",
+		      3300 + (int)(rnd() % 60));
+	else
+		print(C_TEXT, "rtt min/avg/max/mdev = 0.%03d/0.%03d/1.%03d/0.%03d ms",
+		      (int)(rnd() % 300 + 300), (int)(rnd() % 300 + 650),
+		      (int)(rnd() % 700), (int)(rnd() % 300 + 200));
+}
+
+static void out_xxd(int i)
+{
+	char buf[LINELEN], *p = buf;
+	int k;
+
+	p += sprintf(p, "%08x: ", i * 16);
+	for (k = 0; k < 8; k++)
+		p += sprintf(p, "%04x ", rnd() & 0xffff);
+	*p++ = ' ';
+	for (k = 0; k < 16; k++) {
+		int c = rnd() % 160;
+
+		*p++ = c >= 32 && c < 127 ? c : '.';
+	}
+	*p = '\0';
+	split(print(C_TEXT, "%s", buf), 9, C_DIM);
+}
+
+static void out_git(void)
+{
+	static const char *verbs[] = {
+		"Fix", "Add", "Rework", "Drop", "Tune", "Handle", "Cache", "Guard against",
+		"Simplify", "Log",
+	};
+	static const char *things[] = {
+		"orbit propagator drift", "telemetry frame decoder", "race in uplink queue",
+		"stale TLE cache", "antenna slew limits", "checksum on downlink frames",
+		"ground station handoff", "clock skew after resume", "packet reassembly",
+		"solar panel current readings", "eclipse power budget", "beacon timeout",
+	};
+
+	split(print(C_TEXT, "%07x %s %s", rnd() & 0xfffffff, PICK(verbs), PICK(things)),
+	      7, C_ACCENT);
+}
+
+static void commas(char *buf, size_t n, double v)
+{
+	char tmp[32];
+	int len, k = 0;
+
+	len = snprintf(tmp, sizeof tmp, "%.0f", v);
+	for (int i = 0; i < len && (size_t)k < n - 1; i++) {
+		if (i && (len - i) % 3 == 0)
+			buf[k++] = ',';
+		buf[k++] = tmp[i];
+	}
+	buf[k] = '\0';
+}
+
+/* rsync rewrites one progress line in place, like a carriage return would. */
+static void out_rsync(int i, int n)
+{
+	char bytes[32], buf[LINELEN];
+	double pct = (i + 1.0) / n, speed = 80 + rndf() * 30;
+	int left;
+
+	if (i == 0) {
+		T.total = 2e9 + rndf() * 6e9;
+		newline(C_TEXT);
+	}
+	left = (1 - pct) * T.total / (speed * 1e6);
+	commas(bytes, sizeof bytes, T.total * pct);
+	snprintf(buf, sizeof buf, "%15s %3d%%  %6.2fMB/s    %d:%02d:%02d", bytes,
+		 (int)(pct * 100), speed, left / 3600, left / 60 % 60, left % 60);
+	if (i == n - 1)
+		snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " (xfr#%d, to-chk=0/%d)",
+			 n * 7, n * 9);
+	cur()->len = 0;
+	append(buf);
+}
+
+static void out_uptime(void)
+{
+	time_t now = time(NULL);
+	struct tm tm;
+
+	localtime_r(&now, &tm);
+	print(C_TEXT, " %02d:%02d:%02d up %d days, %2d:%02d,  1 user,  load average: %.2f, %.2f, %.2f",
+	      tm.tm_hour, tm.tm_min, tm.tm_sec, T.updays, (int)(rnd() % 24), (int)(rnd() % 60),
+	      rndf() * 0.4, rndf() * 0.3 + 0.1, rndf() * 0.2 + 0.1);
+}
+
+static void output(void)
+{
+	int i = T.i, n = T.count;
+
+	switch (T.prog) {
+	case P_MAKE:   out_make(i, n); break;
+	case P_DMESG:  out_dmesg(i, n); break;
+	case P_TRACK:  out_track(i, n); break;
+	case P_PING:   out_ping(i); break;
+	case P_XXD:    out_xxd(i); break;
+	case P_GIT:    out_git(); break;
+	case P_RSYNC:  out_rsync(i, n); break;
+	case P_UPTIME: out_uptime(); break;
+	}
+}
+
+static int pick_prog(void)
+{
+	int sum = 0, k, r;
+
+	for (k = 0; k < NPROGS; k++)
+		sum += progs[k].weight;
+	r = rnd() % sum;
+	for (k = 0; r >= progs[k].weight; k++)
+		r -= progs[k].weight;
+	return k;
+}
+
+/* Advance the fake session by one frame. */
+static void step(void)
+{
+	const char *cmd;
+	char c[2] = { 0, 0 };
+	int k;
+
+	if (T.wait > 0) {
+		T.wait--;
+		return;
+	}
+	switch (T.mode) {
+	case PROMPTING:
+		split(print(C_BRIGHT, "%s", PROMPT), strlen(PROMPT), C_ACCENT);
+		T.prog = pick_prog();
+		T.pos = 0;
+		T.mode = TYPING;
+		T.wait = 20 + rnd() % 70;
+		break;
+	case TYPING:
+		cmd = progs[T.prog].cmd;
+		if (cmd[T.pos]) {
+			c[0] = cmd[T.pos++];
+			append(c);
+			T.wait = 1 + rnd() % 4 + (c[0] == ' ' && rnd() % 3 == 0) * 6;
+		} else {
+			T.mode = RUNNING;
+			T.i = 0;
+			T.count = progs[T.prog].min + rnd() % (progs[T.prog].max - progs[T.prog].min + 1);
+			T.wait = 6;
+		}
+		break;
+	case RUNNING:
+		for (k = 0; k < progs[T.prog].burst && T.i < T.count; k++, T.i++)
+			output();
+		if (T.i == T.count) {
+			T.mode = PROMPTING;
+			T.wait = 3;
+		} else if (T.prog == P_DMESG) {
+			T.wait = rnd() % (2 * progs[T.prog].every);
+		} else {
+			T.wait = progs[T.prog].every - 1;
+		}
+		break;
+	}
+}
+
+static void draw_row(struct ss *s, int row, long i)
+{
+	struct line *l = &T.hist[i % NHIST];
+	int x = PAD, y = PAD + row * T.lh;
+
+	XSetForeground(s->dpy, s->gc, T.pix[C_BG]);
+	XFillRectangle(s->dpy, T.pm, s->gc, 0, y, T.w, T.lh);
+	if (l->plen) {
+		XSetForeground(s->dpy, s->gc, T.pix[l->c1]);
+		XDrawString(s->dpy, T.pm, s->gc, x, y + s->font->ascent, l->text, l->plen);
+		x += XTextWidth(s->font, l->text, l->plen);
+	}
+	if (l->len > l->plen) {
+		XSetForeground(s->dpy, s->gc, T.pix[l->c2]);
+		XDrawString(s->dpy, T.pm, s->gc, x, y + s->font->ascent,
+			    l->text + l->plen, l->len - l->plen);
+		x += XTextWidth(s->font, l->text + l->plen, l->len - l->plen);
+	}
+	if (i == T.n - 1 && T.cursor) {
+		XSetForeground(s->dpy, s->gc, T.pix[C_ACCENT]);
+		XFillRectangle(s->dpy, T.pm, s->gc, x, y, T.cw, T.lh - 1);
+	}
+}
+
+void term_init(struct ss *s)
+{
+	for (int i = 0; i < NCOLORS; i++)
+		T.pix[i] = ss_color(s, rgb[i]);
+	T.lh = s->font->ascent + s->font->descent + 1;
+	T.cw = XTextWidth(s->font, "M", 1);
+	T.dirty = LONG_MAX;
+	T.ktime = 2000 + rndf() * 90000;
+	T.updays = 1 + rnd() % 40;
+
+	/* Start with a screen that is already full of history. */
+	while (T.n < NHIST)
+		step();
+}
+
+void term_resize(struct ss *s)
+{
+	long i, top;
+
+	term_free(s);
+	T.w = s->w;
+	T.h = s->h;
+	T.pm = XCreatePixmap(s->dpy, s->win, T.w, T.h, s->depth);
+	T.rows = (T.h - 2 * PAD) / T.lh;
+	if (T.rows < 1)
+		T.rows = 1;
+	if (T.rows > NHIST - 1)
+		T.rows = NHIST - 1;
+
+	XSetForeground(s->dpy, s->gc, T.pix[C_BG]);
+	XFillRectangle(s->dpy, T.pm, s->gc, 0, 0, T.w, T.h);
+	top = T.n - T.rows;
+	for (i = top; i < T.n; i++)
+		draw_row(s, i - top, i);
+	T.drawn = T.n;
+	T.dirty = LONG_MAX;
+}
+
+/*
+ * Run one frame of the session and bring the pixmap up to date. Returns 1
+ * if anything changed, with the changed band of rows in [*y0, *y1).
+ */
+int term_step(struct ss *s, int *y0, int *y1)
+{
+	long top, from, scroll, i;
+	int on;
+
+	T.frame++;
+	step();
+	on = T.mode == TYPING && (T.pos > 0 || !(T.frame & 16));
+	if (on != T.cursor) {
+		T.cursor = on;
+		mark(T.n - 1);
+	}
+	if (T.dirty == LONG_MAX)
+		return 0;
+
+	top = T.n - T.rows;
+	scroll = T.n - T.drawn;
+	from = T.dirty > top ? T.dirty : top;
+	if (scroll > 0 && scroll < T.rows)
+		XCopyArea(s->dpy, T.pm, T.pm, s->gc, 0, PAD + scroll * T.lh, T.w,
+			  (T.rows - scroll) * T.lh, 0, PAD);
+	for (i = from; i < T.n; i++)
+		draw_row(s, i - top, i);
+
+	*y0 = scroll > 0 ? PAD : PAD + (from - top) * T.lh;
+	*y1 = PAD + T.rows * T.lh;
+	T.drawn = T.n;
+	T.dirty = LONG_MAX;
+	return 1;
+}
+
+Pixmap term_pixmap(void)
+{
+	return T.pm;
+}
+
+void term_free(struct ss *s)
+{
+	if (T.pm)
+		XFreePixmap(s->dpy, T.pm);
+	T.pm = 0;
+}
