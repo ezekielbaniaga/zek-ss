@@ -853,6 +853,16 @@ void term_step(struct ss *s, double t, Region r)
 	}
 }
 
+/* Where the monitor pane's borders are headed; 0 if there is no monitor. */
+int term_monitor(int *l, int *r)
+{
+	if (V.npanes < 2)
+		return 0;
+	*l = V.pane[MON].dl + 0.5;
+	*r = V.pane[MON].dr + 0.5;
+	return 1;
+}
+
 Pixmap term_pixmap(void)
 {
 	return V.pm;

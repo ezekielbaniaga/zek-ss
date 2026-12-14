@@ -191,8 +191,8 @@ int main(int argc, char **argv)
 	host_update();
 	wm_init(&s);
 	term_init(&s);
-	wm_resize(&s);
 	term_resize(&s);
+	wm_resize(&s);
 	last = time(NULL);
 
 	clock_gettime(CLOCK_MONOTONIC, &next);
@@ -221,8 +221,8 @@ int main(int argc, char **argv)
 			}
 		}
 		if (resized) {
+			term_resize(&s);	/* first: the windows keep clear of its monitor */
 			wm_resize(&s);
-			term_resize(&s);
 			exposed = 1;
 		}
 		if (time(NULL) != last) {

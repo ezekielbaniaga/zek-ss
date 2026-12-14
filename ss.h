@@ -72,6 +72,7 @@ void term_init(struct ss *s);
 void term_resize(struct ss *s);
 void term_step(struct ss *s, double t, Region changed);
 void term_shuffle(double t);
+int term_monitor(int *l, int *r);
 Pixmap term_pixmap(void);
 void term_free(struct ss *s);
 

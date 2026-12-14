@@ -19,7 +19,8 @@ enum { L_RIGHT, L_LEFT, L_TOP, L_BOTTOM, L_SPLIT, L_SCATTER, NLAYOUTS };
 
 static struct {
 	struct panel p[NP];	/* earth, mars, watch, map */
-	int order[NP], layout, focus, gliding, reset, map_on;
+	int order[NP], layout, focus, gliding, reset;
+	int map_on, map_vis, unmap;	/* map_on: the screen has room; map_vis: this layout */
 	double next_layout, next_focus, glide_start;
 	unsigned long border, border_dim, title_bg, title_bg_dim, title_fg, title_fg_dim;
 } W;
@@ -85,35 +86,81 @@ static int overlap(const struct panel *a, int x, int y, int w, int h)
 	return ox > 0 && oy > 0 ? ox * oy : 0;
 }
 
-/*
- * The map takes a corner, an edge or the middle, whichever is free; a
- * different one each time if there is a choice.
- */
-static void place_map(struct ss *s)
+/* A stretch of the screen, left to right, where windows may go. */
+struct span {
+	int a, b;
+};
+
+/* The windows keep off the monitor pane: what is left is one or two spans. */
+static int free_spans(struct ss *s, struct span *sp)
 {
-	struct panel *m = &W.p[MAP];
-	int xs[3] = { MARGIN, (s->w - m->w) / 2, s->w - MARGIN - m->w };
-	int ys[3] = { MARGIN, (s->h - m->h) / 2, s->h - MARGIN - m->h };
-	int best = -1, best_area = 0, start = rnd() % 9;
+	int l, r, n = 0;
 
-	for (int n = 0; n < 9; n++) {
-		int c = (start + n * 4) % 9, area = 0;	/* 4 and 9 are coprime: each once */
-
-		for (int i = 0; i < NC; i++)
-			area += overlap(&W.p[i], xs[c % 3], ys[c / 3], m->w, m->h);
-		if (best < 0 || area < best_area) {
-			best = c;
-			best_area = area;
-		}
+	if (!term_monitor(&l, &r)) {
+		sp[0].a = MARGIN;
+		sp[0].b = s->w - MARGIN;
+		return 1;
 	}
-	m->dx = xs[best % 3];
-	m->dy = ys[best / 3];
+	if (l - 2 * MARGIN > 0) {
+		sp[n].a = MARGIN;
+		sp[n++].b = l - MARGIN;
+	}
+	if (s->w - r - 2 * MARGIN > 0) {
+		sp[n].a = r + MARGIN;
+		sp[n++].b = s->w - MARGIN;
+	}
+	return n;
 }
 
-static void place(struct ss *s, int layout)
+static int pick_span(const struct span *sp, int n, int need)
+{
+	int ok[2], k = 0;
+
+	for (int i = 0; i < n; i++)
+		if (sp[i].b - sp[i].a >= need)
+			ok[k++] = i;
+	return k ? ok[rnd() % k] : -1;
+}
+
+/*
+ * The map takes a corner, an edge or the middle of a span, whichever is
+ * free; a different one each time if there is a choice. It stays hidden if
+ * no span is wide enough.
+ */
+static int place_map(struct ss *s, const struct span *sp, int nsp)
+{
+	struct panel *m = &W.p[MAP];
+	int ys[3] = { MARGIN, (s->h - m->h) / 2, s->h - MARGIN - m->h };
+	int best = -1, best_area = 0;
+
+	for (int k = 0, first = rnd() % nsp; k < nsp; k++) {
+		const struct span *p = &sp[(first + k) % nsp];
+		int xs[3] = { p->a, (p->a + p->b - m->w) / 2, p->b - m->w };
+		int c0 = rnd() % 9;
+
+		if (p->b - p->a < m->w)
+			continue;
+		for (int n = 0; n < 9; n++) {
+			int c = (c0 + n * 4) % 9, area = 0;	/* 4 and 9 are coprime: each once */
+
+			for (int i = 0; i < NC; i++)
+				area += overlap(&W.p[i], xs[c % 3], ys[c / 3], m->w, m->h);
+			if (best < 0 || area < best_area) {
+				best = c;
+				best_area = area;
+				m->dx = xs[c % 3];
+				m->dy = ys[c / 3];
+			}
+		}
+	}
+	return best >= 0;
+}
+
+/* Arrange the three windows within the spans; 0 if this layout doesn't fit. */
+static int place(struct ss *s, int layout, const struct span *sp, int nsp)
 {
 	struct panel *q[NC];
-	int i, x, y, third = s->w / NC;
+	int i, x, y, k, w = W.p[0].w, third;
 
 	for (i = 0; i < NC; i++)
 		q[i] = &W.p[W.order[i]];
@@ -122,13 +169,17 @@ static void place(struct ss *s, int layout)
 	case L_RIGHT:
 	case L_LEFT:
 		/* Stacked in one column, like a vertical split in i3. */
+		if ((k = pick_span(sp, nsp, w)) < 0)
+			return 0;
 		for (i = 0, y = MARGIN; i < NC; y += q[i]->h + GAP, i++) {
-			q[i]->dx = layout == L_LEFT ? MARGIN : s->w - MARGIN - q[i]->w;
+			q[i]->dx = layout == L_LEFT ? sp[k].a : sp[k].b - q[i]->w;
 			q[i]->dy = y;
 		}
 		break;
 	case L_TOP:
-		for (i = NC - 1, x = s->w - MARGIN; i >= 0; i--) {
+		if ((k = pick_span(sp, nsp, NC * w + (NC - 1) * GAP)) < 0)
+			return 0;
+		for (i = NC - 1, x = sp[k].b; i >= 0; i--) {
 			x -= q[i]->w;
 			q[i]->dx = x;
 			q[i]->dy = MARGIN;
@@ -136,33 +187,87 @@ static void place(struct ss *s, int layout)
 		}
 		break;
 	case L_BOTTOM:
-		for (i = 0, x = MARGIN; i < NC; x += q[i]->w + GAP, i++) {
+		if ((k = pick_span(sp, nsp, NC * w + (NC - 1) * GAP)) < 0)
+			return 0;
+		for (i = 0, x = sp[k].a; i < NC; x += q[i]->w + GAP, i++) {
 			q[i]->dx = x;
 			q[i]->dy = s->h - MARGIN - q[i]->h;
 		}
 		break;
 	case L_SPLIT:
 		/* One window on the left, the other two stacked on the right. */
-		q[0]->dx = MARGIN;
+		if (nsp == 2 && sp[0].b - sp[0].a >= w && sp[1].b - sp[1].a >= w) {
+			q[0]->dx = sp[0].a;
+			x = sp[1].b - w;
+		} else if ((k = pick_span(sp, nsp, 2 * w + GAP)) >= 0) {
+			q[0]->dx = sp[k].a;
+			x = sp[k].b - w;
+		} else {
+			return 0;
+		}
 		q[0]->dy = (s->h - q[0]->h) / 2;
 		y = (s->h - q[1]->h - GAP - q[2]->h) / 2;
 		for (i = 1; i < NC; y += q[i]->h + GAP, i++) {
-			q[i]->dx = s->w - MARGIN - q[i]->w;
+			q[i]->dx = x;
 			q[i]->dy = y;
 		}
 		break;
 	case L_SCATTER:
-		/* Each window somewhere in its own third of the screen. */
+		/* Each window somewhere in its own third of a span. */
+		if ((k = pick_span(sp, nsp, NC * (w + GAP))) < 0)
+			return 0;
+		third = (sp[k].b - sp[k].a) / NC;
 		for (i = 0; i < NC; i++) {
-			int xs = third - q[i]->w - MARGIN, ys = s->h - 2 * MARGIN - q[i]->h;
+			int xs = third - q[i]->w - GAP, ys = s->h - 2 * MARGIN - q[i]->h;
 
-			q[i]->dx = i * third + MARGIN / 2 + (xs > 0 ? rnd() % xs : 0);
+			q[i]->dx = sp[k].a + i * third + (xs > 0 ? rnd() % xs : 0);
 			q[i]->dy = MARGIN + (ys > 0 ? rnd() % ys : 0);
 		}
 		break;
 	}
-	if (W.map_on)
-		place_map(s);
+	return 1;
+}
+
+/*
+ * Pick a layout that fits beside the monitor, other than the current one if
+ * possible (keep is the layout to try first, or -1). If none fits, the
+ * screen is too small to keep clear of it, so use all of it.
+ */
+static void arrange(struct ss *s, int keep)
+{
+	struct span sp[2], all = { MARGIN, s->w - MARGIN };
+	int nsp = free_spans(s, sp), l[NLAYOUTS], i, ok = 0, vis = W.map_vis;
+
+	for (i = 0; i < NLAYOUTS; i++)
+		l[i] = i;
+	for (i = NLAYOUTS - 1; i > 0; i--) {
+		int j = rnd() % (i + 1), tmp = l[i];
+
+		l[i] = l[j];
+		l[j] = tmp;
+	}
+	if (keep >= 0 && place(s, keep, sp, nsp))
+		ok = 1;
+	for (i = 0; i < NLAYOUTS && !ok; i++)
+		if ((l[i] != W.layout || l[i] == L_SCATTER) && place(s, l[i], sp, nsp)) {
+			W.layout = l[i];
+			ok = 1;
+		}
+	if (!ok && !place(s, W.layout, sp, nsp)) {
+		nsp = 1;
+		sp[0] = all;
+		W.layout = L_RIGHT;
+		place(s, L_RIGHT, sp, nsp);
+	}
+
+	W.map_vis = W.map_on && place_map(s, sp, nsp);
+	if (vis && !W.map_vis)
+		W.unmap = 1;	/* wm_draw puts the terminal back where it was */
+	if (!W.map_vis && W.focus == MAP) {
+		W.p[MAP].focused = 0;
+		W.focus = 0;
+		W.p[0].focused = 1;
+	}
 }
 
 void wm_resize(struct ss *s)
@@ -181,16 +286,11 @@ void wm_resize(struct ss *s)
 	map_resize(s, &W.p[MAP], 2 * w + GAP);
 	W.order[MAP] = MAP;
 
-	if (!wide(s) && W.layout != L_LEFT)
-		W.layout = L_RIGHT;
 	W.map_on = wide(s) && W.p[MAP].h + 2 * MARGIN <= s->h &&
 		   W.p[MAP].w + W.p[0].w + GAP + 2 * MARGIN <= s->w;
-	if (!W.map_on && W.focus == MAP) {
-		W.p[MAP].focused = 0;
-		W.focus = 0;
-		W.p[0].focused = 1;
-	}
-	place(s, W.layout);
+	W.map_vis = 0;
+	arrange(s, W.layout);
+	W.unmap = 0;
 	for (int i = 0; i < NP; i++) {
 		W.p[i].x = W.p[i].dx;
 		W.p[i].y = W.p[i].dy;
@@ -201,13 +301,6 @@ void wm_resize(struct ss *s)
 
 static void next_layout(struct ss *s, double t)
 {
-	int n = wide(s) ? NLAYOUTS : 2, l;
-
-	do
-		l = rnd() % n;
-	while (l == W.layout && l != L_SCATTER);
-	W.layout = l;
-
 	for (int i = NC - 1; i > 0; i--) {
 		int j = rnd() % (i + 1), tmp = W.order[i];
 
@@ -218,10 +311,11 @@ static void next_layout(struct ss *s, double t)
 		W.p[i].sx = W.p[i].x;
 		W.p[i].sy = W.p[i].y;
 	}
-	place(s, W.layout);
+	/* The panes move first, so the windows can find room beside the monitor. */
+	term_shuffle(t);
+	arrange(s, -1);
 	W.glide_start = t;
 	W.gliding = 1;
-	term_shuffle(t);
 }
 
 static void add_rect(Region r, int x, int y, int w, int h)
@@ -239,7 +333,7 @@ static void add_rect(Region r, int x, int y, int w, int h)
 void wm_draw(struct ss *s, double t, Region dirty, int exposed)
 {
 	Region cover = XCreateRegion();
-	int moved[NP] = { 0 }, refocus = 0, n = W.map_on ? NP : NC, i;
+	int moved[NP] = { 0 }, refocus = 0, n = W.map_vis ? NP : NC, i;
 	XRectangle box;
 
 	if (W.reset) {
@@ -250,6 +344,10 @@ void wm_draw(struct ss *s, double t, Region dirty, int exposed)
 	if (t >= W.next_layout) {
 		next_layout(s, t);
 		W.next_layout = t + LAYOUT_SECS;
+	}
+	if (W.unmap) {
+		add_rect(dirty, W.p[MAP].x, W.p[MAP].y, W.p[MAP].w, W.p[MAP].h);
+		W.unmap = 0;
 	}
 	if (t >= W.next_focus) {
 		W.p[W.focus].focused = 0;
