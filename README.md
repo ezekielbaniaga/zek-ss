@@ -134,6 +134,13 @@ make
 ./zek-ss --root     # straight onto the desktop's root window
 ```
 
+Install it system-wide (to `/usr/local/bin`; set `PREFIX` to change that):
+
+```sh
+sudo make install
+sudo make uninstall   # to remove it again
+```
+
 The finished binary needs only `libx11-6`, which every X11 desktop already
 has.
 
@@ -146,8 +153,8 @@ zek-ss follows the xscreensaver rules:
 - it exits cleanly on `SIGTERM`;
 - it adapts when the window is resized.
 
-To install it, put the binary somewhere on your `PATH` and add it to the
-`programs:` list in `~/.xscreensaver`:
+To use it, install it as above and add it to the `programs:` list in
+`~/.xscreensaver`:
 
 ```
 programs:                                                   \
