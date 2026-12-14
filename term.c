@@ -9,6 +9,8 @@
 #define NHIST 256
 #define LINELEN 200
 #define PAD 4
+#define GLIDE 2.0		/* seconds for the panes to reach a new arrangement */
+#define MON 2			/* pane contents: the two sessions, then the monitor */
 #define PICK(a) (a)[rnd() % (sizeof(a) / sizeof((a)[0]))]
 
 enum { C_BG, C_DIM, C_TEXT, C_BRIGHT, C_ACCENT, C_WARN, NCOLORS };
@@ -71,7 +73,14 @@ static struct {
 	int w, h, lh, rows, cw, bar;
 	int npanes, nsess, active;
 	int mon_x, mon_w;	/* the monitor pane, if there is one */
-	int sep[2];		/* x of the pane borders */
+	int order[3];		/* what each pane shows, left to right */
+	int z[3];		/* drawing order while they glide: the farthest mover on top */
+	double frac[2];		/* widths of all but the last pane, as parts of the screen */
+	struct {
+		double l, r, sl, sr, dl, dr;	/* border x now, at the start and at the end */
+	} pane[3];
+	int gliding;
+	double glide_start;
 	unsigned long pix[NCOLORS], bar_bg;
 	time_t last;
 } V;
@@ -533,18 +542,79 @@ static void add_rect(Region r, int x, int y, int w, int h)
 		XUnionRectWithRegion(&rect, r, r);
 }
 
+/* A pane's content sits half a character in from the border lines at l and r. */
+static void pane_box(int c, int *x, int *w)
+{
+	int l = V.pane[c].l + 0.5, r = V.pane[c].r + 0.5, gl = V.cw / 2 + 1, gr = V.cw / 2;
+
+	*x = l + (l < gl ? l : gl);
+	*w = r - (V.w - r < gr ? V.w - r : gr) - *x;
+}
+
+static void apply_panes(void)
+{
+	for (int i = 0; i < V.npanes; i++) {
+		int c = V.order[i];
+
+		if (c == MON)
+			pane_box(c, &V.mon_x, &V.mon_w);
+		else
+			pane_box(c, &S[c].x, &S[c].w);
+	}
+}
+
+static void pane_lines(struct ss *s, int c, unsigned long pix, Region r)
+{
+	int l = V.pane[c].l + 0.5, rr = V.pane[c].r + 0.5;
+
+	XSetForeground(s->dpy, s->gc, pix);
+	if (l > 0) {
+		XFillRectangle(s->dpy, V.pm, s->gc, l, 0, 1, V.h - V.bar);
+		add_rect(r, l, 0, 1, V.h - V.bar);
+	}
+	if (rr < V.w) {
+		XFillRectangle(s->dpy, V.pm, s->gc, rr, 0, 1, V.h - V.bar);
+		add_rect(r, rr, 0, 1, V.h - V.bar);
+	}
+}
+
 /* tmux colours the border beside the active pane. */
 static void draw_borders(struct ss *s, Region r)
 {
-	for (int k = 0; k < V.npanes - 1; k++) {
-		int hot = V.nsess > k && V.active == k;
+	for (int i = 0; i < V.npanes; i++)
+		pane_lines(s, V.order[i], V.pix[C_DIM], r);
+	if (V.npanes > 1)
+		pane_lines(s, V.active, V.pix[C_ACCENT], r);
+}
+
+/* Redraw every pane where it is now, the ones moving farthest last, over the others. */
+static void draw_panes(struct ss *s, Region r)
+{
+	XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
+	XFillRectangle(s->dpy, V.pm, s->gc, 0, 0, V.w, V.h - V.bar);
+	for (int i = 0; i < V.npanes; i++) {
+		int c = V.z[i], l = V.pane[c].l + 0.5, rr = V.pane[c].r + 0.5;
 
 		XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
-		XFillRectangle(s->dpy, V.pm, s->gc, V.sep[k] - V.cw / 2, 0, V.cw, V.h - V.bar);
-		XSetForeground(s->dpy, s->gc, hot ? V.pix[C_ACCENT] : V.pix[C_DIM]);
-		XFillRectangle(s->dpy, V.pm, s->gc, V.sep[k], 0, 1, V.h - V.bar);
-		add_rect(r, V.sep[k] - V.cw / 2, 0, V.cw, V.h - V.bar);
+		XFillRectangle(s->dpy, V.pm, s->gc, l, 0, rr - l + 1, V.h - V.bar);
+		if (c == MON) {
+			mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
+		} else {
+			long top;
+
+			T = &S[c];
+			top = T->n - V.rows;
+			for (long j = top; j < T->n; j++)
+				draw_row(s, j - top, j);
+			T->drawn = T->n;
+			T->dirty = LONG_MAX;
+		}
+		if (V.gliding)
+			pane_lines(s, c, V.pix[c == V.active ? C_ACCENT : C_DIM], r);
 	}
+	if (!V.gliding)
+		draw_borders(s, r);
+	add_rect(r, 0, 0, V.w, V.h - V.bar);
 }
 
 static void draw_bar(struct ss *s, Region r)
@@ -597,36 +667,96 @@ void term_init(struct ss *s)
 	}
 }
 
+static void set_dest(void)
+{
+	double l = 0;
+
+	for (int i = 0; i < V.npanes; i++) {
+		int c = V.order[i];
+		double r = i == V.npanes - 1 ? V.w : l + V.frac[i] * V.w;
+
+		V.pane[c].dl = l;
+		V.pane[c].dr = r;
+		l = r;
+	}
+}
+
 /*
  * Wide screens get a shell, the monitor and a second shell side by side;
  * narrower ones drop the second shell, then the monitor.
  */
 static void split_panes(void)
 {
-	int third = V.w / 3, half = V.w / 2;
+	static const int first[3][3] = { { 0 }, { 0, MON }, { 0, MON, 1 } };
+	int n = V.w >= 2400 ? 3 : V.w >= 1400 ? 2 : 1;
 
-	V.mon_w = 0;
-	if (V.w >= 2400) {
-		V.npanes = 3;
-		V.nsess = 2;
-		V.sep[0] = third;
-		V.sep[1] = 2 * third;
-		S[0].x = 0, S[0].w = third - V.cw / 2;
-		V.mon_x = third + V.cw / 2 + 1, V.mon_w = third - V.cw - 1;
-		S[1].x = 2 * third + V.cw / 2 + 1, S[1].w = V.w - S[1].x;
-	} else if (V.w >= 1400) {
-		V.npanes = 2;
-		V.nsess = 1;
-		V.sep[0] = half;
-		S[0].x = 0, S[0].w = half - V.cw / 2;
-		V.mon_x = half + V.cw / 2 + 1, V.mon_w = V.w - V.mon_x;
-	} else {
-		V.npanes = 1;
-		V.nsess = 1;
-		S[0].x = 0, S[0].w = V.w;
+	if (n != V.npanes) {
+		V.npanes = n;
+		V.nsess = n == 3 ? 2 : 1;
+		memcpy(V.order, first[n - 1], sizeof V.order);
+		for (int i = 0; i < 2; i++)
+			V.frac[i] = 1.0 / n;
 	}
+	memcpy(V.z, V.order, sizeof V.z);
+	set_dest();
+	for (int i = 0; i < n; i++) {
+		int c = V.order[i];
+
+		V.pane[c].l = V.pane[c].dl;
+		V.pane[c].r = V.pane[c].dr;
+	}
+	V.gliding = 0;
+	V.mon_w = 0;
+	apply_panes();
 	if (V.active >= V.nsess)
 		V.active = 0;
+}
+
+/*
+ * Shuffle the panes and give them new widths, so nothing stays on the same
+ * pixels for long; term_step glides them there.
+ */
+void term_shuffle(double t)
+{
+	int n = V.npanes, i, j;
+	double d[3];
+
+	if (n < 2)
+		return;
+	for (i = 0; i < n; i++) {
+		int c = V.order[i];
+
+		V.pane[c].sl = V.pane[c].l;
+		V.pane[c].sr = V.pane[c].r;
+	}
+	for (i = n - 1; i > 0; i--) {
+		int k = rnd() % (i + 1), tmp = V.order[i];
+
+		V.order[i] = V.order[k];
+		V.order[k] = tmp;
+	}
+	if (n == 2)
+		V.frac[0] = 0.42 + rndf() * 0.16;
+	else
+		do {
+			V.frac[0] = 0.26 + rndf() * 0.16;
+			V.frac[1] = 0.26 + rndf() * 0.16;
+		} while (V.frac[0] + V.frac[1] > 0.74 || V.frac[0] + V.frac[1] < 0.58);
+	set_dest();
+
+	for (i = 0; i < n; i++) {
+		int c = V.order[i];
+		double dist = fabs(V.pane[c].dl - V.pane[c].sl) + fabs(V.pane[c].dr - V.pane[c].sr);
+
+		for (j = i; j > 0 && d[j - 1] > dist; j--) {
+			V.z[j] = V.z[j - 1];
+			d[j] = d[j - 1];
+		}
+		V.z[j] = c;
+		d[j] = dist;
+	}
+	V.glide_start = t;
+	V.gliding = 1;
 }
 
 void term_resize(struct ss *s)
@@ -645,22 +775,8 @@ void term_resize(struct ss *s)
 		V.rows = NHIST - 1;
 	split_panes();
 
-	XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
-	XFillRectangle(s->dpy, V.pm, s->gc, 0, 0, V.w, V.h);
-	for (int k = 0; k < V.nsess; k++) {
-		long top;
-
-		T = &S[k];
-		top = T->n - V.rows;
-		for (long i = top; i < T->n; i++)
-			draw_row(s, i - top, i);
-		T->drawn = T->n;
-		T->dirty = LONG_MAX;
-	}
-	draw_borders(s, r);
+	draw_panes(s, r);
 	draw_bar(s, r);
-	if (V.mon_w)
-		mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
 	V.last = time(NULL);
 	XDestroyRegion(r);
 }
@@ -696,9 +812,9 @@ static void step_session(struct ss *s, Region r)
 }
 
 /* One frame of everything in the background; what changed is added to r. */
-void term_step(struct ss *s, Region r)
+void term_step(struct ss *s, double t, Region r)
 {
-	int active = V.active;
+	int active = V.active, full = V.gliding;
 	time_t now = time(NULL);
 
 	for (int k = 0; k < 2; k++) {
@@ -708,12 +824,29 @@ void term_step(struct ss *s, Region r)
 		else
 			step();	/* keep it running, hidden, so it is ready if the screen grows */
 	}
-	if (V.active != active)
+	if (V.gliding) {
+		double k = (t - V.glide_start) / GLIDE;
+
+		if (k >= 1) {
+			k = 1;
+			V.gliding = 0;
+		}
+		k = k < 0 ? 0 : k * k * (3 - 2 * k);
+		for (int i = 0; i < V.npanes; i++) {
+			int c = V.order[i];
+
+			V.pane[c].l = V.pane[c].sl + (V.pane[c].dl - V.pane[c].sl) * k;
+			V.pane[c].r = V.pane[c].sr + (V.pane[c].dr - V.pane[c].sr) * k;
+		}
+		apply_panes();
+		draw_panes(s, r);
+	} else if (V.active != active) {
 		draw_borders(s, r);
+	}
 	if (now != V.last) {
 		V.last = now;
 		draw_bar(s, r);
-		if (V.mon_w) {
+		if (V.mon_w && !full) {
 			mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
 			add_rect(r, V.mon_x, 0, V.mon_w, V.h - V.bar);
 		}

@@ -18,8 +18,10 @@ screens it drops panes to fit. Floating windows sit on top, styled like i3:
 - On wide screens, a map with the satellites' ground tracks, the real day
   and night, and the deep space antennas.
 
-Every few minutes the windows glide to a new arrangement. It works as an
-xscreensaver hack, and can also run on its own in a window.
+Every minute the windows glide to a new arrangement, and the panes behind
+them swap places and change width, so nothing sits on the same pixels for
+long. It works as an xscreensaver hack, and can also run on its own in a
+window.
 
 ## Requirements
 

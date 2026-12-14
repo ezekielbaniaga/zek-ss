@@ -70,7 +70,8 @@ void mars_map(unsigned char *map, int w, int h);
 /* term.c */
 void term_init(struct ss *s);
 void term_resize(struct ss *s);
-void term_step(struct ss *s, Region changed);
+void term_step(struct ss *s, double t, Region changed);
+void term_shuffle(double t);
 Pixmap term_pixmap(void);
 void term_free(struct ss *s);
 

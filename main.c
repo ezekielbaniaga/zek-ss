@@ -199,6 +199,7 @@ int main(int argc, char **argv)
 	start = seconds(&next);
 	while (!quit) {
 		Region changed;
+		double t;
 		int resized = 0;
 
 		while (XPending(s.dpy)) {
@@ -231,9 +232,10 @@ int main(int argc, char **argv)
 		}
 
 		clock_gettime(CLOCK_MONOTONIC, &now);
+		t = seconds(&now) - start;
 		changed = XCreateRegion();
-		term_step(&s, changed);
-		wm_draw(&s, seconds(&now) - start, changed, exposed);
+		term_step(&s, t, changed);
+		wm_draw(&s, t, changed, exposed);
 		XDestroyRegion(changed);
 		exposed = 0;
 		XSync(s.dpy, False);

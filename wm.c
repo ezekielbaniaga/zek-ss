@@ -4,7 +4,7 @@
 #include "ss.h"
 
 #ifndef LAYOUT_SECS
-#define LAYOUT_SECS 180		/* how long the windows stay put */
+#define LAYOUT_SECS 60		/* how long the windows and panes stay put */
 #endif
 #define FOCUS_SECS 23
 #define GLIDE 1.6		/* seconds to move to a new layout */
@@ -221,6 +221,7 @@ static void next_layout(struct ss *s, double t)
 	place(s, W.layout);
 	W.glide_start = t;
 	W.gliding = 1;
+	term_shuffle(t);
 }
 
 static void add_rect(Region r, int x, int y, int w, int h)
