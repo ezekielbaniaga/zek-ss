@@ -1,48 +1,232 @@
-# zek-ss
+<p align="center"><img src="docs/screen.png" alt="zek-ss running full screen at 3440x1440"></p>
 
-A very lightweight screensaver for X11, written in C. It aims to look good while
-using as little CPU, GPU and memory as possible.
+```
+███████╗ ███████╗ ██╗  ██╗        ███████╗ ███████╗
+╚══███╔╝ ██╔════╝ ██║ ██╔╝        ██╔════╝ ██╔════╝
+  ███╔╝  █████╗   █████╔╝  █████╗ ███████╗ ███████╗
+ ███╔╝   ██╔══╝   ██╔═██╗  ╚════╝ ╚════██║ ╚════██║
+███████╗ ███████╗ ██║  ██╗        ███████║ ███████║
+╚══════╝ ╚══════╝ ╚═╝  ╚═╝        ╚══════╝ ╚══════╝
+   mission control for your idle screen  ·  C + Xlib  ·  30 fps  ·  ~2% of a core
+```
 
-The background is a busy terminal split into tmux panes: two shell sessions
-and a system monitor in the style of btop, with real per-core CPU, memory,
-disk, network and the busiest processes, all read from `/proc`. On narrower
-screens it drops panes to fit. Floating windows sit on top, styled like i3:
+**zek-ss** is an X11 screensaver that turns your monitor into a busy
+spacecraft operations console. Shells scroll, a btop-style monitor graphs your
+real machine, Earth and Mars turn under their satellites, a rugged watch keeps
+time, and a ground track map follows the craft across a world in real day and
+night. Every minute the whole screen rearranges itself.
 
-- Earth and Mars turning under their satellites and moons, with live sky
-  data: Julian date, sidereal time, the Sun and Moon, Mars sol date, Mars
-  time and season, and the Earth-Mars light time. These are computed from the
-  clock; the space weather and Mars weather are made up.
-- A rugged analog-digital watch with a compass, a UTC dial and a CPU
-  thermometer, plus real readings from the machine: uptime, load, memory,
-  CPU temperature, kernel.
-- On wide screens, a map with the satellites' ground tracks, the real day
-  and night, and the deep space antennas.
+It's written in plain C against Xlib. There's no toolkit, no OpenGL, no image
+files and no threads, and it stays cheap enough to leave running all night.
 
-Every minute the windows glide to a new arrangement, and the panes behind
-them swap places and change width, so nothing sits on the same pixels for
-long. It works as an xscreensaver hack, and can also run on its own in a
-window.
+```
+zek@orbit
+---------
+Lang ........ C99, ~4.3k lines in 11 files
+Deps ........ libX11, libm. That's the list.
+Render ...... Xlib pixmaps + dirty regions, zero GPU work of its own
+Frame rate .. 30 fps, absolute-deadline sleep, no busy loop
+CPU ......... ~2.5% of one core at 3440x1440
+Memory ...... ~5-6 MB resident
+Binary ...... ~400 KB
+Threads ..... 1
+Plugs into .. xscreensaver, or any window, or the root window
+```
 
-## Requirements
+---
 
-- An X11 session
-- gcc
-- Xlib headers (`libx11-dev`), needed only to build
+## `$ ls /dev/screen`
 
-On Debian or Ubuntu:
+<table>
+<tr>
+<td width="50%"><img src="docs/monitor.png" alt="btop-style monitor pane"></td>
+<td width="50%">
 
-    sudo apt install gcc libx11-dev
+### `btop` pane, all real
 
-The built program only needs the Xlib runtime library (`libx11-6`), which any
-X11 desktop already has.
+Per-core CPU meters and history, memory, swap, disk and network graphs, and
+the busiest processes, read straight from `/proc` once a second. It sits in
+a tmux-style split between two shells that never stop typing: `make -j8`,
+`dmesg -w`, `rsync`, `xxd`, and telemetry from the satellites in the windows
+above.
 
-## Build
+</td>
+</tr>
+<tr>
+<td width="50%">
 
-    make
+### `orbit: earth` / `orbit: mars`
 
-## Run
+Textured, sunlit spheres drawn pixel by pixel. Earth comes from coastline
+polygons and Mars from noise plus the classic albedo features: Syrtis Major,
+Hellas, Valles Marineris. Five craft orbit each, Phobos and Deimos included.
+Under each globe are live figures: Julian date, sidereal time, Moon phase,
+Mars sol date and time, the season at Jezero, and the light time to Mars.
 
-    ./zek-ss           # in a window of its own, for testing
-    ./zek-ss --root    # on the root window
+</td>
+<td width="50%"><img src="docs/planets.png" alt="Earth and Mars windows"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/watch.png" alt="analog-digital watch"></td>
+<td width="50%">
 
-Under xscreensaver it draws into the window given in `XSCREENSAVER_WINDOW`.
+### `clock: local`
+
+A rugged analog-digital watch built entirely from Xlib arcs and polygons:
+a faceted octagonal case, guarded pushers, a compass bezel, screws, lume, a
+recessed LCD with ghost segments, sub-dials for compass and UTC, and a
+needle driven by your **real CPU temperature**.
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+### `track: earth`
+
+A ground track map. The day and night line comes from the Sun's actual
+position right now, with twilight and the lights of towns after dark. The
+satellites trace their paths over it, past in bright and future in dim,
+along with the deep space antennas at Goldstone, Madrid and Canberra.
+
+</td>
+<td width="50%"><img src="docs/map.png" alt="ground track map"></td>
+</tr>
+</table>
+
+---
+
+## `$ watch -n 60 rearrange`
+
+<p align="center"><img src="docs/glide.gif" alt="the windows and panes gliding to a new arrangement"></p>
+
+Every 60 seconds:
+
+- **Windows:** the floating windows glide to a new i3-style layout (column,
+  row, split or scatter), peeling away one after another on smooth
+  ease-in/ease-out curves.
+- **Panes:** the panes swap places and change width at the same moment, still
+  typing and graphing while they slide.
+- **Monitor:** windows always land beside the monitor pane, never on top of
+  it.
+- **Focus:** separately, it hops to the next window every 23 seconds.
+
+Nothing sits on the same pixels for long, so your panel doesn't burn in.
+
+---
+
+## `$ make && ./zek-ss`
+
+You need an X11 session, a C compiler and the Xlib headers. On Debian or
+Ubuntu:
+
+```sh
+sudo apt install gcc libx11-dev
+```
+
+Build and run:
+
+```sh
+make
+./zek-ss            # in a window of its own (resizable, great for testing)
+./zek-ss --root     # straight onto the desktop's root window
+```
+
+The finished binary needs only `libx11-6`, which every X11 desktop already
+has.
+
+### As an xscreensaver hack
+
+zek-ss follows the xscreensaver rules:
+
+- it draws into the window passed in `XSCREENSAVER_WINDOW`;
+- it never reads the keyboard or mouse;
+- it exits cleanly on `SIGTERM`;
+- it adapts when the window is resized.
+
+To install it, put the binary somewhere on your `PATH` and add it to the
+`programs:` list in `~/.xscreensaver`:
+
+```
+programs:                                                   \
+  ...                                                       \n\
+  "zek-ss"            zek-ss                                \n\
+```
+
+Then pick it in `xscreensaver-settings`.
+
+---
+
+## `$ cat /proc/$(pidof zek-ss)/status`
+
+The look comes from a handful of habits that keep it light:
+
+| Trick | Effect |
+|-------|--------|
+| Background lives in one off-screen pixmap | only changed rows are redrawn and copied |
+| Each window has its own pixmap | redrawn only when its content changes |
+| Planet pixels precomputed per resize | turning a globe is one table lookup per pixel |
+| Watch face cached | only the hands and LCD redraw, once a second |
+| Map at 15 fps, shading every 10 s | craft move a pixel or two, the terminator 0.25° a minute |
+| Every colour and gradient built at startup | no colour math per frame |
+| Sleep to an absolute deadline | steady 30 fps; it never spins |
+
+Adapts to any screen: three panes from 2400 px wide, two from 1400 px, one
+below that. Windows, fonts and the map all scale to fit.
+
+---
+
+## `$ grep -c real`
+
+Honest labelling. What's real:
+
+- **The monitor:** CPU, memory, disk, network and processes.
+- **The watch:** time, date and CPU temperature.
+- **The host lines:** uptime, load, memory and kernel.
+- **The sky:** the Sun, the Moon, sidereal time, the map's day and night, and
+  the Mars clock, season and light time. These are computed from the clock
+  with published formulas.
+
+What's for show:
+
+- the shell sessions;
+- the ZK satellites;
+- space weather;
+- the Martian weather;
+- planets turning about 718 times faster than reality, so you can watch them
+  move.
+
+---
+
+## `$ tree`
+
+```
+.
+├── main.c     display, window, colours, fonts, the frame loop
+├── term.c     shell sessions, tmux panes, status bar, pane glides
+├── mon.c      the btop-style monitor, fed by /proc
+├── wm.c       i3-style floating windows: layouts, glides, focus
+├── planet.c   Earth and Mars: lit spheres, orbits, satellites, moons
+├── watch.c    the analog-digital watch
+├── map.c      ground tracks over real day and night
+├── astro.c    Julian date, sidereal time, Sun, Moon, Mars clock
+├── host.c     uptime, load, memory, CPU temperature, kernel
+├── land.c     coastlines and their rasterizer
+├── mars.c     procedural Mars albedo map
+└── ss.h       shared structs and prototypes
+```
+
+---
+
+## `$ man zek-ss`
+
+Want the internals? [DESCRIPTION.md](DESCRIPTION.md) covers:
+
+- how each window is drawn;
+- the math behind the sky;
+- how glides and placement work;
+- the burn-in strategy;
+- the performance numbers and how they were measured;
+- how all of this was tested.
+
+<p align="center"><sub>zek@orbit:~$ <b>█</b></sub></p>
