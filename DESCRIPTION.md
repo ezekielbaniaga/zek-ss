@@ -166,8 +166,9 @@ border, as tmux does.
 
 The screen is split into tmux-style panes with one-pixel borders. The border
 next to the active pane (the shell that is typing) is cyan, the others teal.
-A status bar along the bottom shows the window list
-(`[orbit] 0:ops* 1:dsn- 2:btop`) and the time, redrawn once a second.
+A status bar shows the window list (`[orbit] 0:ops* 1:dsn- 2:btop`) and the
+time, redrawn once a second. It sits at the bottom or the top, changing edge
+every minute (see section 11).
 
 A hidden session keeps running, so it is ready if the screen grows.
 
@@ -378,6 +379,12 @@ smoothstep.
 - When the glide ends, the panes go back to incremental drawing and the
   active pane's border is drawn cyan again.
 
+The status bar changes edge in the same glide. It slides out of one edge of
+the screen while sliding in at the other, so for a moment part of it shows at
+each. Meanwhile the panes move down or up by the bar's height to make room.
+Everything in the terminal is drawn relative to one offset: the height of the
+part of the bar that is above the panes.
+
 ### Keeping the monitor clear
 
 The windows never settle on top of the monitor pane:
@@ -408,13 +415,13 @@ keeps every pixel changing:
 - Every 60 seconds all windows move, and the terminal panes swap places and
   change width, so the monitor's box frames and the pane borders land on
   different pixels each time.
+- The status bar alternates between the bottom and the top edge every
+  minute, and the panes shift by its height, so the horizontal lines of the
+  monitor's boxes move too.
 - The shells scroll constantly and the graphs shift one bar a second.
 - The planets turn and the craft move every frame; the watch hands and LCD
   change every second.
 - The focus highlight moves every 23 seconds.
-
-The status bar stays at the bottom; its clock changes, but its left-hand text
-does not move.
 
 ## 13. Adapting to the screen size
 
@@ -522,7 +529,6 @@ orbits here are illustrative, not ephemerides.
 
 ## 18. Known limits
 
-- **Status bar**: stays at the bottom, and its window list text doesn't move.
 - **Graphs at startup**: the monitor graphs start empty and take several
   minutes to fill a wide pane.
 - **Small screens**: at the 160 px minimum window width, some title bars

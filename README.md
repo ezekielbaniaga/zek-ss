@@ -108,6 +108,7 @@ Every 60 seconds:
   ease-in/ease-out curves.
 - **Panes:** the panes swap places and change width at the same moment, still
   typing and graphing while they slide.
+- **Status bar:** it slides from the bottom edge to the top, or back.
 - **Monitor:** windows always land beside the monitor pane, never on top of
   it.
 - **Focus:** separately, it hops to the next window every 23 seconds.

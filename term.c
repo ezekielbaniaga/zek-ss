@@ -82,6 +82,9 @@ static struct {
 	struct {
 		double l, r, sl, sr, dl, dr;	/* border x now, at the start and at the end */
 	} pane[3];
+	int top;		/* how much of the status bar is above the panes, in pixels */
+	int bar_up;		/* the bar is at the top, or headed there */
+	double top_from;
 	int gliding;
 	double glide_start;
 	unsigned long pix[NCOLORS], bar_bg;
@@ -515,7 +518,7 @@ static void step(void)
 static void draw_row(struct ss *s, int row, long i)
 {
 	struct line *l = &T->hist[i % NHIST];
-	int x = T->x + PAD, y = PAD + row * V.lh, room = (T->w - 2 * PAD) / V.cw;
+	int x = T->x + PAD, y = V.top + PAD + row * V.lh, room = (T->w - 2 * PAD) / V.cw;
 	int len = l->len < room ? l->len : room, plen = l->plen < len ? l->plen : len;
 
 	/* Long lines are cut at the pane border, as tmux does. */
@@ -572,12 +575,12 @@ static void pane_lines(struct ss *s, int c, unsigned long pix, Region r)
 
 	XSetForeground(s->dpy, s->gc, pix);
 	if (l > 0) {
-		XFillRectangle(s->dpy, V.pm, s->gc, l, 0, 1, V.h - V.bar);
-		add_rect(r, l, 0, 1, V.h - V.bar);
+		XFillRectangle(s->dpy, V.pm, s->gc, l, V.top, 1, V.h - V.bar);
+		add_rect(r, l, V.top, 1, V.h - V.bar);
 	}
 	if (rr < V.w) {
-		XFillRectangle(s->dpy, V.pm, s->gc, rr, 0, 1, V.h - V.bar);
-		add_rect(r, rr, 0, 1, V.h - V.bar);
+		XFillRectangle(s->dpy, V.pm, s->gc, rr, V.top, 1, V.h - V.bar);
+		add_rect(r, rr, V.top, 1, V.h - V.bar);
 	}
 }
 
@@ -594,14 +597,14 @@ static void draw_borders(struct ss *s, Region r)
 static void draw_panes(struct ss *s, Region r)
 {
 	XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
-	XFillRectangle(s->dpy, V.pm, s->gc, 0, 0, V.w, V.h - V.bar);
+	XFillRectangle(s->dpy, V.pm, s->gc, 0, V.top, V.w, V.h - V.bar);
 	for (int i = 0; i < V.npanes; i++) {
 		int c = V.z[i], l = V.pane[c].l + 0.5, rr = V.pane[c].r + 0.5;
 
 		XSetForeground(s->dpy, s->gc, V.pix[C_BG]);
-		XFillRectangle(s->dpy, V.pm, s->gc, l, 0, rr - l + 1, V.h - V.bar);
+		XFillRectangle(s->dpy, V.pm, s->gc, l, V.top, rr - l + 1, V.h - V.bar);
 		if (c == MON) {
-			mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
+			mon_draw(s, V.pm, V.mon_x, V.top, V.mon_w, V.h - V.bar);
 		} else {
 			long top;
 
@@ -617,7 +620,7 @@ static void draw_panes(struct ss *s, Region r)
 	}
 	if (!V.gliding)
 		draw_borders(s, r);
-	add_rect(r, 0, 0, V.w, V.h - V.bar);
+	add_rect(r, 0, V.top, V.w, V.h - V.bar);
 }
 
 static void draw_bar(struct ss *s, Region r)
@@ -626,7 +629,7 @@ static void draw_bar(struct ss *s, Region r)
 	char left[64], right[64], *p = left;
 	time_t now = time(NULL);
 	struct tm tm;
-	int y = V.h - V.bar, base = y + 1 + s->font->ascent, n;
+	int n;
 
 	localtime_r(&now, &tm);
 	p += sprintf(p, "[orbit] ");
@@ -636,13 +639,23 @@ static void draw_bar(struct ss *s, Region r)
 		sprintf(p, "%d:btop", V.nsess);
 	n = strftime(right, sizeof right, "\"zek@orbit\" %H:%M %d-%b-%y", &tm);
 
-	XSetForeground(s->dpy, s->gc, V.bar_bg);
-	XFillRectangle(s->dpy, V.pm, s->gc, 0, y, V.w, V.bar);
-	XSetForeground(s->dpy, s->gc, V.pix[C_ACCENT]);
-	XDrawString(s->dpy, V.pm, s->gc, PAD, base, left, strlen(left));
-	XSetForeground(s->dpy, s->gc, V.pix[C_TEXT]);
-	XDrawString(s->dpy, V.pm, s->gc, V.w - PAD - XTextWidth(s->font, right, n), base, right, n);
-	add_rect(r, 0, y, V.w, V.bar);
+	/*
+	 * While it moves between the top and the bottom, the bar slides out of
+	 * one edge and into the other, so part of it shows at each.
+	 */
+	for (int k = 0; k < 2; k++) {
+		int y = k ? V.h - V.bar + V.top : V.top - V.bar, base = y + 1 + s->font->ascent;
+
+		if (k ? V.top == V.bar : V.top == 0)
+			continue;
+		XSetForeground(s->dpy, s->gc, V.bar_bg);
+		XFillRectangle(s->dpy, V.pm, s->gc, 0, y, V.w, V.bar);
+		XSetForeground(s->dpy, s->gc, V.pix[C_ACCENT]);
+		XDrawString(s->dpy, V.pm, s->gc, PAD, base, left, strlen(left));
+		XSetForeground(s->dpy, s->gc, V.pix[C_TEXT]);
+		XDrawString(s->dpy, V.pm, s->gc, V.w - PAD - XTextWidth(s->font, right, n), base, right, n);
+		add_rect(r, 0, k ? y : 0, V.w, k ? V.h - y : V.top);
+	}
 }
 
 void term_init(struct ss *s)
@@ -716,22 +729,27 @@ static void split_panes(void)
 }
 
 /*
- * Shuffle the panes and give them new widths, so nothing stays on the same
- * pixels for long; term_step glides them there.
+ * Shuffle the panes, give them new widths and move the status bar to the
+ * other edge, so nothing stays on the same pixels for long; term_step
+ * glides them there.
  */
 void term_shuffle(double t)
 {
 	int n = V.npanes, i, j;
 	double d[3];
 
-	if (n < 2)
-		return;
 	for (i = 0; i < n; i++) {
 		int c = V.order[i];
 
 		V.pane[c].sl = V.pane[c].l;
 		V.pane[c].sr = V.pane[c].r;
 	}
+	V.top_from = V.top;
+	V.bar_up = !V.bar_up;
+	V.glide_start = t;
+	V.gliding = 1;
+	if (n < 2)
+		return;
 	for (i = n - 1; i > 0; i--) {
 		int k = rnd() % (i + 1), tmp = V.order[i];
 
@@ -758,8 +776,6 @@ void term_shuffle(double t)
 		V.z[j] = c;
 		d[j] = dist;
 	}
-	V.glide_start = t;
-	V.gliding = 1;
 }
 
 void term_resize(struct ss *s)
@@ -771,6 +787,7 @@ void term_resize(struct ss *s)
 	V.h = s->h;
 	V.pm = XCreatePixmap(s->dpy, s->win, V.w, V.h, s->depth);
 	V.bar = V.lh + 2;
+	V.top = V.bar_up ? V.bar : 0;
 	V.rows = (V.h - V.bar - 2 * PAD) / V.lh;
 	if (V.rows < 1)
 		V.rows = 1;
@@ -803,13 +820,13 @@ static void step_session(struct ss *s, Region r)
 	scroll = T->n - T->drawn;
 	from = T->dirty > top ? T->dirty : top;
 	if (scroll > 0 && scroll < V.rows)
-		XCopyArea(s->dpy, V.pm, V.pm, s->gc, T->x, PAD + scroll * V.lh, T->w,
-			  (V.rows - scroll) * V.lh, T->x, PAD);
+		XCopyArea(s->dpy, V.pm, V.pm, s->gc, T->x, V.top + PAD + scroll * V.lh, T->w,
+			  (V.rows - scroll) * V.lh, T->x, V.top + PAD);
 	for (i = from; i < T->n; i++)
 		draw_row(s, i - top, i);
 
 	y0 = scroll > 0 ? PAD : PAD + (from - top) * V.lh;
-	add_rect(r, T->x, y0, T->w, PAD + V.rows * V.lh - y0);
+	add_rect(r, T->x, V.top + y0, T->w, PAD + V.rows * V.lh - y0);
 	T->drawn = T->n;
 	T->dirty = LONG_MAX;
 }
@@ -841,17 +858,20 @@ void term_step(struct ss *s, double t, Region r)
 			V.pane[c].l = V.pane[c].sl + (V.pane[c].dl - V.pane[c].sl) * k;
 			V.pane[c].r = V.pane[c].sr + (V.pane[c].dr - V.pane[c].sr) * k;
 		}
+		V.top = V.top_from + ((V.bar_up ? V.bar : 0) - V.top_from) * k + 0.5;
 		apply_panes();
 		draw_panes(s, r);
+		draw_bar(s, r);
 	} else if (V.active != active) {
 		draw_borders(s, r);
 	}
 	if (now != V.last) {
 		V.last = now;
-		draw_bar(s, r);
+		if (!full)
+			draw_bar(s, r);
 		if (V.mon_w && !full) {
-			mon_draw(s, V.pm, V.mon_x, 0, V.mon_w, V.h - V.bar);
-			add_rect(r, V.mon_x, 0, V.mon_w, V.h - V.bar);
+			mon_draw(s, V.pm, V.mon_x, V.top, V.mon_w, V.h - V.bar);
+			add_rect(r, V.mon_x, V.top, V.mon_w, V.h - V.bar);
 		}
 	}
 }
