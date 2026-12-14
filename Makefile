@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Ezekiel Edmund O. Baniaga
+
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra
 CFLAGS += -std=c99 -D_POSIX_C_SOURCE=200809L

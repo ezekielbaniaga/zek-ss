@@ -31,6 +31,7 @@ Memory ...... ~5-6 MB resident
 Binary ...... ~400 KB
 Threads ..... 1
 Plugs into .. xscreensaver, or any window, or the root window
+License ..... GPL-3.0-or-later
 ```
 
 ---
@@ -213,7 +214,8 @@ What's for show:
 ├── host.c     uptime, load, memory, CPU temperature, kernel
 ├── land.c     coastlines and their rasterizer
 ├── mars.c     procedural Mars albedo map
-└── ss.h       shared structs and prototypes
+├── ss.h       shared structs and prototypes
+└── COPYING    the GNU General Public License, version 3
 ```
 
 ---
@@ -228,5 +230,21 @@ Want the internals? [DESCRIPTION.md](DESCRIPTION.md) covers:
 - the burn-in strategy;
 - the performance numbers and how they were measured;
 - how all of this was tested.
+
+---
+
+## `$ cat COPYING`
+
+Copyright (C) 2026 Ezekiel Edmund O. Baniaga
+
+zek-ss is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY. See [COPYING](COPYING) for the full text.
+
+In short: use it, study it, change it and share it freely. If you distribute
+it or a modified version, you must do so under the same license, with the
+source code.
 
 <p align="center"><sub>zek@orbit:~$ <b>█</b></sub></p>

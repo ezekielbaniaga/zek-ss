@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Ezekiel Edmund O. Baniaga */
+
 #ifndef SS_H
 #define SS_H
 

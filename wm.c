@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Ezekiel Edmund O. Baniaga */
+
 #include <string.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
